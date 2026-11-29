@@ -110,3 +110,16 @@ Price: $15.95
 - `@qdrant/js-client-rest` — official Qdrant JS client
 - `dotenv` — loads `.env` variables
 - `sentence-transformers/all-MiniLM-L6-v2` — embedding model (run server-side by Qdrant)
+
+
+## next pipleine 
+1. create our knowledge base (pdf file )
+2. document loading 
+3. chunking 
+4. create embeddings  
+5. store embeding in vector db 
+6. create a quer
+7. create embedding into vector db 
+8. retruivel relevant chunks from vector db 
+9. pass the chinkd + query into llm
+10. get response from llm
