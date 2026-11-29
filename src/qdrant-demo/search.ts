@@ -10,16 +10,11 @@ const client = new QdrantClient({
   apiKey: process.env.QDRANT_API_KEY,
 });
 
-// The search query written in plain natural language.
-// Try changing this — e.g. "something spicy", "light vegetarian lunch",
-// "seafood appetizer" — and see how results change.
+// Natural-language query — try "something spicy", "light vegetarian lunch", etc.
 const queryText = "protein rich dishes";
 
-// Semantic search: Qdrant embeds the query text with the same model used at
-// indexing time, then finds the stored vectors closest to the query vector
-// by cosine distance.
-// MUST use the same embedding model as indexing.ts — different models produce
-// vectors in incompatible spaces, so results would be meaningless.
+// Qdrant embeds the query and finds nearest vectors by cosine distance.
+// Must use the same model as indexing.ts.
 const results = await client.query("items", {
   query: {
     text: queryText,
@@ -29,12 +24,18 @@ const results = await client.query("items", {
   limit: 5,           // return the top 5 most similar items
 });
 
-// Results are ordered by score, highest first.
-// Score = cosine similarity: closer to 1.0 means more semantically similar.
+// Ordered by cosine similarity, highest first (closer to 1.0 = more similar)
+type ItemPayload = {
+  item_name?: string;
+  description?: string;
+  price?: string;
+};
+
 for (const result of results.points) {
-  console.log(`Item: ${result.payload?.item_name || 'N/A'}`);
+  const payload = result.payload as ItemPayload | null;
+  console.log(`Item: ${payload?.item_name ?? 'N/A'}`);
   console.log(`Score: ${result.score}`);
-  console.log(`Description: ${result.payload?.description || 'N/A'}`);
-  console.log(`Price: ${result.payload?.price || 'N/A'}`);
+  console.log(`Description: ${payload?.description ?? 'N/A'}`);
+  console.log(`Price: ${payload?.price ?? 'N/A'}`);
   console.log('---');
 }

@@ -1,72 +1,54 @@
-# RAG Pipeline — Semantic Menu Search with Qdrant
+# RAG Pipeline
 
-A first project for learning vector databases. It indexes a restaurant menu into
-[Qdrant](https://qdrant.tech/) and lets you search it with natural language
-(e.g. `"protein rich dishes"`, `"something spicy"`) — matching by *meaning*,
-not just keywords.
+A learning project covering vector databases and retrieval-augmented
+generation (RAG) with [Qdrant](https://qdrant.tech/). It contains two parts:
 
-## How it works
+1. **`src/qdrant-demo/`** — a quick demo that indexes a restaurant menu into
+   Qdrant and searches it with natural language (Qdrant embeds text
+   server-side, no OpenAI needed).
+2. **`src/basic-rag/`** — the actual RAG indexing pipeline: load a document,
+   chunk it, embed each chunk with OpenAI, and store the vectors in Qdrant.
 
-1. **Indexing** (`src/indexing.ts`) — creates a Qdrant collection, converts each
-   menu item into a vector embedding (via the `all-MiniLM-L6-v2` model), and
-   upserts them as "points" with metadata (name, description, price, category).
-2. **Search** (`src/search.ts`) — embeds your query text with the same model,
-   finds the closest vectors by cosine similarity, and prints the top 5 results.
+## Setup
 
-## Steps followed to build this project
+```bash
+npm install
+```
 
-1. Set up a Qdrant account at [cloud.qdrant.io](https://cloud.qdrant.io)
-2. Create a cluster
-3. Get the API key
-4. Get the cluster URL
-5. Set up the project — empty repo
-6. `npm init` to create `package.json`
-7. Create a `.env` file and paste the API key and URL:
-   ```
-   QDRANT_URL=https://<your-cluster>.cloud.qdrant.io:6333
-   QDRANT_API_KEY=<your-api-key>
-   ```
-8. `git init` and add a `.gitignore` file (with `node_modules` and `.env` —
-   never commit your API key)
-9. Install the Qdrant client:
-   ```bash
-   npm install @qdrant/js-client-rest
-   ```
-10. Connect to Qdrant Cloud in `src/indexing.ts` using the `QdrantClient`
-11. Install Node types — TypeScript doesn't know Node.js globals like
-    `process.env` by default; `@types/node` adds type definitions for them so
-    the editor stops showing errors and autocomplete works:
-    ```bash
-    npm i -D @types/node
-    ```
-12. Add `"types": ["node"]` to `tsconfig.json` — tells the TypeScript compiler
-    to actually include those Node type definitions when checking this project
-13. Create a collection named `items` with `size: 384` and `distance: "Cosine"`
-14. Build the points array out of the menu data (id + vector + payload)
-15. Upsert the points to the collection
-16. Install `dotenv` and load `.env` in the scripts — Node doesn't read `.env`
-    files on its own, so `process.env.QDRANT_URL` was `undefined` and the client
-    defaulted to `localhost:6333`. `dotenv.config()` loads the `.env` values
-    into `process.env` at runtime:
-    ```bash
-    npm install dotenv
-    ```
-    ```ts
-    import dotenv from "dotenv";
-    dotenv.config();
-    ```
-17. Run `node src/indexing.ts` — the collection gets created and populated
-18. Create `src/search.ts` — embed the query text, search with `client.query`,
-    and print the top 5 results with scores
+Create a `.env` file (never commit it):
 
-## Usage
+```
+QDRANT_URL=https://<your-cluster>.cloud.qdrant.io:6333
+QDRANT_API_KEY=<your-qdrant-api-key>
+OPENAI_API_KEY=<your-openai-api-key>   # needed for src/basic-rag only
+```
+
+---
+
+## Part 1: Qdrant Demo — Semantic Menu Search
+
+Indexes a restaurant menu into Qdrant and searches it by *meaning*, not
+keywords (e.g. `"protein rich dishes"`, `"something spicy"`). Embeddings are
+generated **server-side by Qdrant** using `all-MiniLM-L6-v2` — we just send
+raw text.
+
+### Files
+
+- `src/qdrant-demo/indexing.ts` — creates the `items` collection
+  (384-dim, Cosine), converts each menu item into a point
+  (`id` + text-to-embed + payload), and upserts it. Run once — it throws 409
+  if the collection exists.
+- `src/qdrant-demo/search.ts` — embeds the query text with the same model,
+  finds the closest vectors by cosine distance, prints the top 5.
+
+### Usage
 
 ```bash
 # One-time: create the collection and index all menu items
-node src/indexing.ts
+node src/qdrant-demo/indexing.ts
 
-# Search (edit queryText in src/search.ts to try different queries)
-node src/search.ts
+# Search (edit queryText in search.ts to try different queries)
+node src/qdrant-demo/search.ts
 ```
 
 Example output:
@@ -79,47 +61,183 @@ Price: $15.95
 ---
 ```
 
-## Key concepts learned
-
-| Concept | What it means |
-|---|---|
-| **Vector embedding** | Text converted into a list of numbers (384 here) capturing its meaning. Similar texts → similar vectors. |
-| **Collection** | A named store of vectors + payloads in Qdrant, like a table. |
-| **Point** | One record: `id` + `vector` + `payload` (metadata). |
-| **Cosine similarity** | Measures the angle between two vectors; score closer to 1.0 = more similar. |
-| **Upsert** | Insert or update — re-running indexing overwrites points with the same id. |
-| **Payload** | Metadata attached to a vector (name, price, category). Not used in similarity, but returned with results and usable for filtering. |
-
-## Issues faced & fixes
+### Issues faced & fixes
 
 - **`ECONNREFUSED 127.0.0.1:6333`** — `.env` wasn't loaded, so the client
-  defaulted to localhost. Fixed by installing `dotenv` and calling
-  `dotenv.config()`.
+  defaulted to localhost. Fixed with `dotenv.config()`.
 - **Version incompatibility** — client `1.18.0` vs server `1.20.2`. Fixed by
-  upgrading: `npm install @qdrant/js-client-rest@latest`.
-- **`409 Conflict: Collection items already exists`** — `createCollection`
-  fails if the collection already exists. Indexing is meant to run once, or
-  delete the collection first.
-- **Model mismatch** — the embedding model must be the same for indexing and
-  search, and its output size must match the collection's `size` (384 for
-  `all-MiniLM-L6-v2`).
+  upgrading `@qdrant/js-client-rest`.
+- **`409 Conflict`** — `createCollection` fails if the collection already
+  exists.
+- **Model mismatch** — the embedding model must be identical for indexing and
+  search, and its output size must match the collection's `size`.
 
-## Tech stack
+---
 
-- TypeScript (run directly via Node 24's native TS support)
-- `@qdrant/js-client-rest` — official Qdrant JS client
-- `dotenv` — loads `.env` variables
-- `sentence-transformers/all-MiniLM-L6-v2` — embedding model (run server-side by Qdrant)
+## Part 2: Basic RAG — Indexing Pipeline
 
+A 4-stage pipeline that indexes a text document into Qdrant for later
+retrieval:
 
-## next pipleine 
-1. create our knowledge base (pdf file )
-2. document loading 
-3. chunking 
-4. create embeddings  
-5. store embeding in vector db 
-6. create a quer
-7. create embedding into vector db 
-8. retruivel relevant chunks from vector db 
-9. pass the chinkd + query into llm
-10. get response from llm
+```
+load -> chunk -> embed -> store
+```
+
+| Stage | File | What it does |
+|---|---|---|
+| 1. Load | `loadDocument.js` | Reads the raw text file from disk |
+| 2. Chunk | `chunking.js` | Splits text on blank lines — one paragraph per chunk |
+| 3. Embed | `createEmbeddings.js` | Sends all chunks to OpenAI `text-embedding-3-small` in one batch request; returns one 1536-dim vector per chunk, same order |
+| 4. Store | `storeEmbeddings.js` | Creates the `people` collection if missing (1536-dim, Cosine), then upserts each chunk as a point with a random UUID + payload (`text`, `filePath`, `paragraphIndex`) |
+
+`index.js` wires the stages together, wrapping the whole run in try/catch.
+Each stage also validates its inputs and throws clear errors (missing env
+vars, file not found, empty chunks, mismatched counts).
+
+### Usage
+
+```bash
+# Ingests ./src/docs/sam.txt (change filePath in index.js for other docs)
+node src/basic-rag/index.js
+```
+
+### Still to build (retrieval phase)
+
+1. Embed the user query with the same OpenAI model
+2. Search Qdrant for the closest chunk vectors
+3. Pass retrieved chunks + query to an LLM
+4. Return the LLM's answer
+
+---
+
+## Key concepts learned
+
+### Vector embedding
+
+Text turned into a list of numbers that captures its *meaning*. Similar texts
+→ similar vectors → that's what makes semantic search work. Each model has a
+fixed output size: 384 dims for `all-MiniLM-L6-v2`, 1536 for
+`text-embedding-3-small`.
+
+---
+
+### Collection
+
+A named store of vectors in Qdrant — think "table". You declare the vector
+`size` (must match your model's output) and the `distance` metric up front.
+(`src/qdrant-demo/indexing.ts`)
+
+```ts
+await client.createCollection("items", {
+  vectors: { size: 384, distance: "Cosine" },
+});
+```
+
+---
+
+### Point
+
+One record in a collection: `id` + `vector` + optional `payload`. It's the
+unit you upsert and search.
+
+---
+
+### Payload
+
+Metadata (JSON) stored next to a vector — name, price, original chunk text.
+Similarity only looks at the vector; the payload just rides along and comes
+back with results. That's how you recover the actual *text* after a vector
+match — essential for RAG.
+
+---
+
+### Cosine similarity
+
+Measures the angle between two vectors, ignoring length. Closer to 1.0 = more
+similar in meaning. The standard metric for text embeddings.
+
+---
+
+### Upsert
+
+Insert-or-update: existing id → overwrite, new id → create. Fixed ids make
+re-runs safe; random UUIDs insert fresh points every run.
+
+The two parts of this repo build the point's `vector` differently:
+
+**basic-rag** — we embed via OpenAI ourselves and pass the numeric vector
+(`src/basic-rag/storeEmbeddings.js`):
+
+```js
+const points = chunks.map((chunk, index) => ({
+    id: index, // sequential ids -> re-runs overwrite, no duplicates
+    vector: embeddings[index], // numbers we got back from OpenAI
+    payload: { text: chunk, paragraphIndex: index },
+}));
+await qdrant.upsert("people", { points });
+```
+
+**qdrant-demo** — we pass raw text + model name and Qdrant embeds it
+server-side (`src/qdrant-demo/indexing.ts`):
+
+```ts
+points.push({
+  id: idx,
+  vector: {
+    text: `${menuItem[0]} ${menuItem[1]}`,           // raw text, not numbers
+    model: "sentence-transformers/all-MiniLM-L6-v2", // Qdrant embeds it for us
+  },
+  payload: { item_name: menuItem[0], price: menuItem[2] },
+});
+await client.upsert("items", { points });
+```
+
+---
+
+### Chunking
+
+Splitting a document into smaller pieces before embedding — models have input
+limits, and small focused chunks retrieve better than one big blob. Ours is
+paragraph-based. (`src/basic-rag/chunking.js`)
+
+```js
+text.trim().split("\n\n").map(c => c.trim()).filter(c => c.length > 0);
+```
+
+---
+
+### Batch embedding
+
+One OpenAI request can take an array of strings and returns a vector for
+each, in the same order — much faster than one call per chunk.
+(`src/basic-rag/createEmbeddings.js`)
+
+```js
+const embeddings = await openai.embeddings.create({
+    model: "text-embedding-3-small",
+    input: arrayOfChunks, // array of strings -> one vector per string
+});
+```
+
+---
+
+### Semantic search
+
+Embed the query with the *same model* used at indexing, then take the closest
+stored vectors. Mixing models = incompatible vector spaces = garbage results.
+(`src/qdrant-demo/search.ts`)
+
+```ts
+const results = await client.query("items", {
+  query: { text: queryText, model: "sentence-transformers/all-MiniLM-L6-v2" },
+  limit: 5, // top 5 closest vectors
+});
+```
+
+---
+
+### RAG (Retrieval-Augmented Generation)
+
+The full pattern: index docs as vectors → retrieve the best chunks for a
+query → give them to an LLM as context → answer comes from *your* data, not
+just the model's training. Part 2 implements the indexing half.

@@ -10,19 +10,13 @@ const client = new QdrantClient({
   apiKey: process.env.QDRANT_API_KEY,
 });
 
-// A "collection" in Qdrant is like a table — it stores vectors + metadata (payload).
-// - size: 384 -> every vector stored here must have 384 dimensions
-//   (this must match the output size of the embedding model we use below).
-// - distance: "Cosine" -> similarity between vectors is measured by cosine
-//   similarity (angle between vectors), the standard choice for text embeddings.
-// NOTE: this throws a 409 Conflict if the collection already exists,
-// so this script is meant to be run once for initial setup.
+// Collection = table of vector + payload. size must match the embedding model.
+// Throws 409 if it already exists — run once for setup.
 await client.createCollection("items", {
   vectors: { size: 384, distance: "Cosine" },
 });
 
-// Our raw dataset: each entry is [name, description, price, category].
-// This is the data we want to make searchable by meaning, not just keywords.
+// Raw dataset: [name, description, price, category]
 
 let menuItems = [
     [
@@ -207,15 +201,8 @@ let menuItems = [
     ],
 ] as const;
 
-// Convert each menu item into a "point" — the unit stored in Qdrant.
-// A point = id + vector + payload:
-//   - id:      unique identifier for the point
-//   - vector:  the embedding (a list of 384 numbers representing the "meaning"
-//              of the text). Qdrant can generate it server-side from raw text
-//              using the model specified, so we just pass the text + model name.
-//   - payload: extra metadata stored alongside the vector (like a JSON blob).
-//              Not used for similarity math — returned with results and can be
-//              used for filtering.
+// Point = id + vector + payload. Qdrant embeds the raw text server-side,
+// so we pass text + model name instead of a numeric vector.
 const points: any[] = [];
 let idx = 0;
 
@@ -223,10 +210,9 @@ for (const menuItem of menuItems) {
   points.push({
     id: idx,
     vector: {
-        // We embed name + description together so search matches both.
+        // Embed name + description together
         text: `${menuItem[0]} ${menuItem[1]}`,
-        // all-MiniLM-L6-v2: a small, fast sentence-transformers model that
-        // outputs 384-dim vectors (matches the collection's `size: 384`).
+        // 384-dim model — matches collection size
         model: "sentence-transformers/all-MiniLM-L6-v2",
     },
     payload: {
@@ -239,6 +225,5 @@ for (const menuItem of menuItems) {
   idx++;
 }
 
-// "Upsert" = insert new points, or update existing ones with the same id.
-// Safe to re-run — ids stay the same so items get overwritten, not duplicated.
+// Upsert = add the points; if an id already exists, it gets updated instead
 await client.upsert("items", { points });
