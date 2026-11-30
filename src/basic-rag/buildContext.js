@@ -3,8 +3,11 @@
 export async function buildContext(chunks) {
     return chunks
         .map((chunk, index) => {
-            const { text, filePath, paragraphIndex } = chunk.payload;
-            return `File : ${filePath} - Paragraph ${paragraphIndex ?? index + 1} : ${text}`;
+            const { text, filePath, paragraphIndex, page } = chunk.payload;
+            // PDF chunks carry a page number; text chunks use paragraphIndex
+            const location =
+                page != null ? `Page ${page}` : `Paragraph ${paragraphIndex ?? index + 1}`;
+            return `File : ${filePath} - ${location} : ${text}`;
         })
         .join("\n\n");
 }

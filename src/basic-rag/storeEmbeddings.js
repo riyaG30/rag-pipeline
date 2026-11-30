@@ -33,7 +33,8 @@ try {
 }
 
 // Stage 4: Store — upsert vectors + original text into Qdrant
-export async function storeEmbeddings(filePath, chunks, embeddings) {
+// `pages` (optional) maps chunk index -> source page number, for PDFs
+export async function storeEmbeddings(filePath, chunks, embeddings, pages = []) {
     if (!Array.isArray(chunks) || chunks.length === 0) {
         throw new Error("storeEmbeddings: chunks must be a non-empty array");
     }
@@ -50,7 +51,12 @@ export async function storeEmbeddings(filePath, chunks, embeddings) {
     const points = chunks.map((chunk, index) => ({
         id: randomUUID(),
         vector: embeddings[index],
-        payload: { text: chunk, filePath: filePath, paragraphIndex: index },
+        payload: {
+            text: chunk,
+            filePath: filePath,
+            paragraphIndex: index,
+            ...(pages[index] != null && { page: pages[index] }),
+        },
     }));
 
     try {

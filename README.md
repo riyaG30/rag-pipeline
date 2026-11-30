@@ -29,7 +29,8 @@ src/
 │   └── search.ts
 ├── basic-rag/          # Part 2 — full RAG pipeline
 │   ├── index.js            # indexing entry point
-│   ├── loadDocument.js     # stage 1
+│   ├── loadDocument.js     # stage 1 (.txt)
+│   ├── loadPdfDocument.js  # stage 1 (.pdf — per-page text)
 │   ├── chunking.js         # stage 2
 │   ├── createEmbeddings.js # stage 3 (shared by both pipelines)
 │   ├── storeEmbeddings.js  # stage 4
@@ -118,13 +119,20 @@ Retrieval: embed query -> retrieve -> build context -> generate
 
 | Stage | File | What it does |
 | --- | --- | --- |
-| 1. Load | `loadDocument.js` | Reads the raw text file from disk |
-| 2. Chunk | `chunking.js` | Splits text on blank lines — one paragraph per chunk |
+| 1. Load | `loadDocument.js` / `loadPdfDocument.js` | Reads `.txt` from disk, or extracts `.pdf` text per page via `pdfjs-dist` |
+| 2. Chunk | `chunking.js` (+ `splitBySize` in `index.js` for PDFs) | `.txt` → one paragraph per chunk; `.pdf` → ≤1500-char pieces split on sentence boundaries (PDF text has no blank lines) |
 | 3. Embed | `createEmbeddings.js` | Sends all chunks to OpenAI `text-embedding-3-small` in one batch request; returns one 1536-dim vector per chunk, same order |
-| 4. Store | `storeEmbeddings.js` | Creates the `people` collection if missing (1536-dim, Cosine), then upserts each chunk as a point with a random UUID + payload (`text`, `filePath`, `paragraphIndex`) |
+| 4. Store | `storeEmbeddings.js` | Creates the `people` collection if missing (1536-dim, Cosine), then upserts each chunk as a point with a random UUID + payload (`text`, `filePath`, `paragraphIndex`, `page` for PDFs) |
 
 `index.js` runs the pipeline per file (`indexDocument(filePath)`), wrapping
-each run in try/catch.
+each run in try/catch. `.pdf` files take a page-aware path: each page is
+chunked independently and its page number lands in the payload, so citations
+come out as `File: X - Page N`.
+
+**PDF limits (v1):** only the embedded *text layer* is extracted — images and
+SVGs are skipped, and tables come out as flattened text. Natural extensions:
+caption images with a vision model (`gpt-4o-mini`) and embed those, or use a
+dedicated parser for table structure.
 
 ### Retrieval (`node src/basic-rag/query.js`)
 
@@ -138,7 +146,10 @@ each run in try/catch.
 ### Usage
 
 ```bash
-# Index all docs (edit the file list in index.js)
+# Index the .txt docs (DOC_MODE=txt in .env — the default)
+node src/basic-rag/index.js
+
+# Index the PDF instead (set DOC_MODE=pdf in .env)
 node src/basic-rag/index.js
 
 # Ask a question (edit query in query.js)
