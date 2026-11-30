@@ -9,6 +9,7 @@ import { storeEmbeddings } from "./storeEmbeddings.js";
 //   txt (default) -> original .txt pipeline, unchanged
 //   pdf           -> page-aware PDF pipeline for season1.pdf
 const DOC_MODE = process.env.DOC_MODE ?? "txt";
+const MAX_CHUNK_CHARS = 1500; // pdf pages have no blank lines — split by size
 
 if (DOC_MODE === "pdf") {
     await indexPdf("./src/docs/season1.pdf");
@@ -30,8 +31,6 @@ async function indexDocument(filePath) {
         process.exitCode = 1;
     }
 }
-
-const MAX_CHUNK_CHARS = 1500; // pdf pages have no blank lines — split by size
 
 // PDF path: chunk each page separately so every chunk keeps its page number
 async function indexPdf(filePath) {

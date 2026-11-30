@@ -3,7 +3,7 @@ import { createEmbeddings } from "./createEmbeddings.js";
 import { generateResponse } from "./generateResponse.js";
 import { retrieveChunks } from "./retrieveChunks.js";
 // Retrieval pipeline: embed query -> retrieve -> build context -> generate
-const query = "tell me first movie of salman khan";
+const query = "what is reinforced learning?";
 
 // Stage 5: embed the query with the same model used at indexing time.
 // API takes an array, so wrap the single query and destructure result [0]
