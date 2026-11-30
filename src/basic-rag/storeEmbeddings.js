@@ -1,6 +1,6 @@
 import { QdrantClient } from "@qdrant/js-client-rest";
+import { randomUUID } from "crypto";
 import dotenv from "dotenv";
-
 dotenv.config();
 
 if (!process.env.QDRANT_URL || !process.env.QDRANT_API_KEY) {
@@ -48,7 +48,7 @@ export async function storeEmbeddings(filePath, chunks, embeddings) {
     // Alternative: id: randomUUID() — but that inserts fresh points every run,
     // so use it only if ids must be unique across different files/runs.
     const points = chunks.map((chunk, index) => ({
-        id: index,
+        id: randomUUID(), // or use index for sequential ids
         vector: embeddings[index],
         payload: { text: chunk, filePath: filePath, paragraphIndex: index },
     }));
@@ -56,6 +56,8 @@ export async function storeEmbeddings(filePath, chunks, embeddings) {
     try {
         await qdrant.upsert("people", { points });
     } catch (error) {
-        throw new Error(`Failed to upsert points into Qdrant: ${error.message}`);
+        throw new Error(
+            `Failed to upsert points into Qdrant: ${error.message}`,
+        );
     }
 }

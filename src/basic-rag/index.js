@@ -4,21 +4,22 @@ import { loadDocuments } from "./loadDocument.js";
 import { storeEmbeddings } from "./storeEmbeddings.js";
 
 // Indexing pipeline: load -> chunk -> embed -> store
-const filePath = "./src/docs/sam.txt";
 
-try {
-    const data = await loadDocuments(filePath);
-    console.log(data);
+await indexDocument("./src/docs/ssr.txt");
+await indexDocument("./src/docs/srk.txt");
+await indexDocument("./src/docs/sam.txt");
 
-    const chunks = chunkDocument(data);
-    console.log(chunks);
+async function indexDocument(filePath) {
+    try {
+        const data = await loadDocuments(filePath);
 
-    const embeddings = await createEmbeddings(chunks);
-    console.log(embeddings);
+        const chunks = chunkDocument(data);
 
-    await storeEmbeddings(filePath, chunks, embeddings);
-    console.log(`Stored ${chunks.length} chunks in Qdrant.`);
-} catch (error) {
-    console.error("Indexing failed:", error.message);
-    process.exitCode = 1;
+        const embeddings = await createEmbeddings(chunks);
+
+        await storeEmbeddings(filePath, chunks, embeddings);
+    } catch (error) {
+        console.error("Indexing failed:", error.message);
+        process.exitCode = 1;
+    }
 }
