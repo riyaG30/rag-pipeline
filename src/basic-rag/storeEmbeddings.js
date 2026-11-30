@@ -1,5 +1,5 @@
 import { QdrantClient } from "@qdrant/js-client-rest";
-import { randomUUID } from "crypto";
+import { randomUUID } from "node:crypto";
 import dotenv from "dotenv";
 dotenv.config();
 
@@ -44,11 +44,11 @@ export async function storeEmbeddings(filePath, chunks, embeddings) {
     }
 
     // Each point: id + vector + payload (payload enables retrieval of raw text)
-    // Sequential int ids -> re-running on the same file overwrites, no duplicates.
-    // Alternative: id: randomUUID() — but that inserts fresh points every run,
-    // so use it only if ids must be unique across different files/runs.
+    // UUIDs keep ids unique across multiple files — sequential int ids from
+    // different files would collide and overwrite each other's chunks.
+    // Trade-off: re-running inserts fresh points instead of overwriting.
     const points = chunks.map((chunk, index) => ({
-        id: randomUUID(), // or use index for sequential ids
+        id: randomUUID(),
         vector: embeddings[index],
         payload: { text: chunk, filePath: filePath, paragraphIndex: index },
     }));

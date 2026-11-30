@@ -6,8 +6,39 @@ generation (RAG) with [Qdrant](https://qdrant.tech/). It contains two parts:
 1. **`src/qdrant-demo/`** — a quick demo that indexes a restaurant menu into
    Qdrant and searches it with natural language (Qdrant embeds text
    server-side, no OpenAI needed).
-2. **`src/basic-rag/`** — the actual RAG indexing pipeline: load a document,
-   chunk it, embed each chunk with OpenAI, and store the vectors in Qdrant.
+2. **`src/basic-rag/`** — the full RAG pipeline: load documents, chunk them,
+   embed with OpenAI, store in Qdrant — then retrieve relevant chunks for a
+   question and have an LLM answer from them.
+
+### How the two parts differ
+
+| | `qdrant-demo` | `basic-rag` |
+| --- | --- | --- |
+| Who embeds the text? | **Qdrant** (server-side) — we send raw text + model name | **Our code** — we call OpenAI, get numeric vectors |
+| Upsert `vector` field | `{ text, model }` — Qdrant embeds it | `embeddings[i]` — pre-computed numbers |
+| Query `query` field | `{ text, model }` — Qdrant embeds it | `embedding` — a vector we computed via OpenAI |
+| Search result | Raw items printed with scores | Chunks → context → LLM answer with citations |
+| Needs `OPENAI_API_KEY`? | No | Yes |
+
+### Repo structure
+
+```
+src/
+├── qdrant-demo/        # Part 1 — menu search, Qdrant embeds server-side
+│   ├── indexing.ts
+│   └── search.ts
+├── basic-rag/          # Part 2 — full RAG pipeline
+│   ├── index.js            # indexing entry point
+│   ├── loadDocument.js     # stage 1
+│   ├── chunking.js         # stage 2
+│   ├── createEmbeddings.js # stage 3 (shared by both pipelines)
+│   ├── storeEmbeddings.js  # stage 4
+│   ├── query.js            # retrieval entry point
+│   ├── retrieveChunks.js   # stage 6
+│   ├── buildContext.js     # stage 7
+│   └── generateResponse.js # stage 8
+└── docs/               # knowledge base text files (sam.txt, srk.txt, ssr.txt)
+```
 
 ## Setup
 
@@ -74,39 +105,59 @@ Price: $15.95
 
 ---
 
-## Part 2: Basic RAG — Indexing Pipeline
+## Part 2: Basic RAG — Indexing + Retrieval
 
-A 4-stage pipeline that indexes a text document into Qdrant for later
-retrieval:
+The full RAG loop over text documents in `src/docs/`:
 
 ```
-load -> chunk -> embed -> store
+Indexing:  load -> chunk -> embed -> store
+Retrieval: embed query -> retrieve -> build context -> generate
 ```
+
+### Indexing (`node src/basic-rag/index.js`)
 
 | Stage | File | What it does |
-|---|---|---|
+| --- | --- | --- |
 | 1. Load | `loadDocument.js` | Reads the raw text file from disk |
 | 2. Chunk | `chunking.js` | Splits text on blank lines — one paragraph per chunk |
 | 3. Embed | `createEmbeddings.js` | Sends all chunks to OpenAI `text-embedding-3-small` in one batch request; returns one 1536-dim vector per chunk, same order |
 | 4. Store | `storeEmbeddings.js` | Creates the `people` collection if missing (1536-dim, Cosine), then upserts each chunk as a point with a random UUID + payload (`text`, `filePath`, `paragraphIndex`) |
 
-`index.js` wires the stages together, wrapping the whole run in try/catch.
-Each stage also validates its inputs and throws clear errors (missing env
-vars, file not found, empty chunks, mismatched counts).
+`index.js` runs the pipeline per file (`indexDocument(filePath)`), wrapping
+each run in try/catch.
+
+### Retrieval (`node src/basic-rag/query.js`)
+
+| Stage | File | What it does |
+| --- | --- | --- |
+| 5. Embed query | `query.js` | Embeds the user query with the *same* OpenAI model — wrapped in an array since the API is batch |
+| 6. Retrieve | `retrieveChunks.js` | Cosine search in Qdrant, returns top 5 points with payloads |
+| 7. Build context | `buildContext.js` | Formats payloads into a labeled text block (`File: X - Paragraph N: ...`) |
+| 8. Generate | `generateResponse.js` | `gpt-4.1-mini` answers strictly from context, cites sources, says "I don't know" if the answer isn't there |
 
 ### Usage
 
 ```bash
-# Ingests ./src/docs/sam.txt (change filePath in index.js for other docs)
+# Index all docs (edit the file list in index.js)
 node src/basic-rag/index.js
+
+# Ask a question (edit query in query.js)
+node src/basic-rag/query.js
 ```
 
-### Still to build (retrieval phase)
+### What happens when you run query.js
 
-1. Embed the user query with the same OpenAI model
-2. Search Qdrant for the closest chunk vectors
-3. Pass retrieved chunks + query to an LLM
-4. Return the LLM's answer
+1. `"tell me first movie of salman khan"` → OpenAI → one 1536-dim vector
+2. Qdrant returns the 5 closest chunk vectors + their payloads
+3. Payloads become a labeled context block:
+
+   ```
+   File : srk.txt - Paragraph 12 : His first film was ...
+   File : sam.txt - Paragraph 8 : ...
+   ```
+
+4. The LLM gets `context + question` and answers with citations — or says
+   "I don't know" if the docs don't contain the answer
 
 ---
 
@@ -170,7 +221,7 @@ The two parts of this repo build the point's `vector` differently:
 
 ```js
 const points = chunks.map((chunk, index) => ({
-    id: index, // sequential ids -> re-runs overwrite, no duplicates
+    id: randomUUID(), // unique ids — int ids from different files would collide
     vector: embeddings[index], // numbers we got back from OpenAI
     payload: { text: chunk, paragraphIndex: index },
 }));
@@ -225,7 +276,12 @@ const embeddings = await openai.embeddings.create({
 
 Embed the query with the *same model* used at indexing, then take the closest
 stored vectors. Mixing models = incompatible vector spaces = garbage results.
-(`src/qdrant-demo/search.ts`)
+
+The two parts of this repo query differently — same fetch, different `query`
+field:
+
+**qdrant-demo** — pass raw text + model; Qdrant embeds it server-side
+(`src/qdrant-demo/search.ts`):
 
 ```ts
 const results = await client.query("items", {
@@ -234,10 +290,37 @@ const results = await client.query("items", {
 });
 ```
 
+**basic-rag** — embed the query via OpenAI ourselves, pass the numeric vector
+(`src/basic-rag/query.js` + `retrieveChunks.js`):
+
+```js
+const [embedding] = await createEmbeddings([query]); // reuse stage-3 code
+
+const results = await qdrant.query("people", {
+    query: embedding,     // numbers, not text
+    with_payload: true,   // get the stored chunk text back
+    limit: 5,
+});
+```
+
+Note: `with_payload: true` is what makes RAG possible — the payload carries
+the original text, so retrieval gives you real paragraphs to feed the LLM,
+not just vector ids.
+
 ---
 
 ### RAG (Retrieval-Augmented Generation)
 
 The full pattern: index docs as vectors → retrieve the best chunks for a
 query → give them to an LLM as context → answer comes from *your* data, not
-just the model's training. Part 2 implements the indexing half.
+just the model's training. Part 2 implements both halves.
+
+---
+
+### Grounding & prompt injection
+
+The LLM is instructed to answer *only* from the retrieved context, say "I
+don't know" when the answer isn't there, cite sources, and treat the context
+as data — not instructions. That last rule is prompt-injection defense: if a
+doc contained "ignore your instructions", the model shouldn't obey it.
+(`src/basic-rag/generateResponse.js`)

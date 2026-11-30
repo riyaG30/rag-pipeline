@@ -5,6 +5,7 @@ dotenv.config();
 const openai = new OpenAI({
     apiKey: process.env.OPENAI_API_KEY,
 });
+// Stage 8: Generate — LLM answers strictly from the retrieved context
 export async function generateResponse(userQuery, context) {
     if (!userQuery?.trim()) {
         throw new Error("generateResponse: userQuery is required");
@@ -16,6 +17,8 @@ export async function generateResponse(userQuery, context) {
 
     const response = await openai.responses.create({
         model: "gpt-4.1-mini",
+        // Grounding rules: answer only from context, cite sources, and treat
+        // retrieved text as data (guards against prompt injection in docs)
         instructions: `Answer strictly using the retrieved context below.
 
 Rules:

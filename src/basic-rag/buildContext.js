@@ -1,3 +1,5 @@
+// Stage 7: Build context — format retrieved payloads into one text block
+// with source labels so the LLM can cite where each fact came from
 export async function buildContext(chunks) {
     return chunks
         .map((chunk, index) => {
