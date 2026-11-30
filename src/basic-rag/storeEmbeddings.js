@@ -1,6 +1,7 @@
 import { QdrantClient } from "@qdrant/js-client-rest";
 import { randomUUID } from "node:crypto";
 import dotenv from "dotenv";
+
 dotenv.config();
 
 if (!process.env.QDRANT_URL || !process.env.QDRANT_API_KEY) {

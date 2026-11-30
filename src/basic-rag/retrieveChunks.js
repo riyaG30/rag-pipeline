@@ -1,10 +1,9 @@
 import { QdrantClient } from "@qdrant/js-client-rest";
 import dotenv from "dotenv";
 
-// Load QDRANT_URL and QDRANT_API_KEY from the .env file into process.env
 dotenv.config();
 
-// Connect to the same Qdrant Cloud cluster we indexed into
+// Same cluster we indexed into — search must hit the same collection
 const qdrant = new QdrantClient({
     url: process.env.QDRANT_URL,
     apiKey: process.env.QDRANT_API_KEY,

@@ -4,11 +4,12 @@ A learning project covering vector databases and retrieval-augmented
 generation (RAG) with [Qdrant](https://qdrant.tech/). It contains two parts:
 
 1. **`src/qdrant-demo/`** — a quick demo that indexes a restaurant menu into
-   Qdrant and searches it with natural language (Qdrant embeds text
-   server-side, no OpenAI needed).
-2. **`src/basic-rag/`** — the full RAG pipeline: load documents, chunk them,
-   embed with OpenAI, store in Qdrant — then retrieve relevant chunks for a
-   question and have an LLM answer from them.
+   Qdrant and searches it with natural language. Qdrant embeds the text
+   server-side, so no OpenAI key is needed for this part.
+2. **`src/basic-rag/`** — the full RAG pipeline over `.txt` and `.pdf`
+   documents: load → chunk → embed with OpenAI → store in Qdrant, then at
+   query time retrieve the most relevant chunks and have an LLM answer
+   strictly from them, with citations.
 
 ### How the two parts differ
 
@@ -24,21 +25,22 @@ generation (RAG) with [Qdrant](https://qdrant.tech/). It contains two parts:
 
 ```
 src/
-├── qdrant-demo/        # Part 1 — menu search, Qdrant embeds server-side
+├── qdrant-demo/            # Part 1 — menu search, Qdrant embeds server-side
 │   ├── indexing.ts
 │   └── search.ts
-├── basic-rag/          # Part 2 — full RAG pipeline
-│   ├── index.js            # indexing entry point
+├── basic-rag/              # Part 2 — full RAG pipeline
+│   ├── index.js            # indexing entry point (DOC_MODE: txt | pdf)
 │   ├── loadDocument.js     # stage 1 (.txt)
 │   ├── loadPdfDocument.js  # stage 1 (.pdf — per-page text)
-│   ├── chunking.js         # stage 2
-│   ├── createEmbeddings.js # stage 3 (shared by both pipelines)
+│   ├── chunking.js         # stage 2 (.txt chunks)
+│   ├── createEmbeddings.js # stage 3 (shared by indexing + retrieval)
 │   ├── storeEmbeddings.js  # stage 4
 │   ├── query.js            # retrieval entry point
 │   ├── retrieveChunks.js   # stage 6
 │   ├── buildContext.js     # stage 7
 │   └── generateResponse.js # stage 8
-└── docs/               # knowledge base text files (sam.txt, srk.txt, ssr.txt)
+└── docs/                   # knowledge base: sam.txt, srk.txt, ssr.txt,
+                            # season1.pdf
 ```
 
 ## Setup
@@ -53,6 +55,7 @@ Create a `.env` file (never commit it):
 QDRANT_URL=https://<your-cluster>.cloud.qdrant.io:6333
 QDRANT_API_KEY=<your-qdrant-api-key>
 OPENAI_API_KEY=<your-openai-api-key>   # needed for src/basic-rag only
+DOC_MODE=txt                         # txt | pdf — selects indexing pipeline
 ```
 
 ---
@@ -70,8 +73,8 @@ raw text.
   (384-dim, Cosine), converts each menu item into a point
   (`id` + text-to-embed + payload), and upserts it. Run once — it throws 409
   if the collection exists.
-- `src/qdrant-demo/search.ts` — embeds the query text with the same model,
-  finds the closest vectors by cosine distance, prints the top 5.
+- `src/qdrant-demo/search.ts` — sends the query text the same way, finds the
+  closest vectors by cosine distance, prints the top 5.
 
 ### Usage
 
@@ -108,7 +111,7 @@ Price: $15.95
 
 ## Part 2: Basic RAG — Indexing + Retrieval
 
-The full RAG loop over text documents in `src/docs/`:
+The full RAG loop over documents in `src/docs/`:
 
 ```
 Indexing:  load -> chunk -> embed -> store
@@ -119,29 +122,24 @@ Retrieval: embed query -> retrieve -> build context -> generate
 
 | Stage | File | What it does |
 | --- | --- | --- |
-| 1. Load | `loadDocument.js` / `loadPdfDocument.js` | Reads `.txt` from disk, or extracts `.pdf` text per page via `pdfjs-dist` |
-| 2. Chunk | `chunking.js` (+ `splitBySize` in `index.js` for PDFs) | `.txt` → one paragraph per chunk; `.pdf` → ≤1500-char pieces split on sentence boundaries (PDF text has no blank lines) |
-| 3. Embed | `createEmbeddings.js` | Sends all chunks to OpenAI `text-embedding-3-small` in one batch request; returns one 1536-dim vector per chunk, same order |
-| 4. Store | `storeEmbeddings.js` | Creates the `people` collection if missing (1536-dim, Cosine), then upserts each chunk as a point with a random UUID + payload (`text`, `filePath`, `paragraphIndex`, `page` for PDFs) |
+| 1. Load | `loadDocument.js` / `loadPdfDocument.js` | `.txt` → reads the file from disk; `.pdf` → extracts the text layer per page via `pdfjs-dist` |
+| 2. Chunk | `chunking.js` + `splitBySize` (in `index.js`) | `.txt` → one paragraph per chunk (split on blank lines); `.pdf` → ≤1500-char pieces split on sentence boundaries |
+| 3. Embed | `createEmbeddings.js` | Sends chunks to OpenAI `text-embedding-3-small` in parallel batches of 100; returns one 1536-dim vector per chunk, same order |
+| 4. Store | `storeEmbeddings.js` | Creates the `people` collection if missing (1536-dim, Cosine), then upserts each chunk as a point: random UUID + vector + payload (`text`, `filePath`, `paragraphIndex`, `page` for PDFs) |
 
-`index.js` runs the pipeline per file (`indexDocument(filePath)`), wrapping
-each run in try/catch. `.pdf` files take a page-aware path: each page is
-chunked independently and its page number lands in the payload, so citations
-come out as `File: X - Page N`.
+`index.js` picks the pipeline via `DOC_MODE` in `.env`:
 
-**PDF limits (v1):** only the embedded *text layer* is extracted — images and
-SVGs are skipped, and tables come out as flattened text. Natural extensions:
-caption images with a vision model (`gpt-4o-mini`) and embed those, or use a
-dedicated parser for table structure.
+- **`txt`** (default) — indexes the three `.txt` files, paragraph-chunked.
+- **`pdf`** — indexes `season1.pdf` with the page-aware path described below.
 
 ### Retrieval (`node src/basic-rag/query.js`)
 
 | Stage | File | What it does |
 | --- | --- | --- |
 | 5. Embed query | `query.js` | Embeds the user query with the *same* OpenAI model — wrapped in an array since the API is batch |
-| 6. Retrieve | `retrieveChunks.js` | Cosine search in Qdrant, returns top 5 points with payloads |
-| 7. Build context | `buildContext.js` | Formats payloads into a labeled text block (`File: X - Paragraph N: ...`) |
-| 8. Generate | `generateResponse.js` | `gpt-4.1-mini` answers strictly from context, cites sources, says "I don't know" if the answer isn't there |
+| 6. Retrieve | `retrieveChunks.js` | Cosine search in Qdrant, returns the top 5 points *with payloads* |
+| 7. Build context | `buildContext.js` | Formats payloads into one labeled text block (`File: X - Paragraph N: ...` / `File: X - Page N: ...`) |
+| 8. Generate | `generateResponse.js` | `gpt-4.1-mini` answers strictly from the context, cites its sources, and says "I don't know" when the docs don't contain the answer |
 
 ### Usage
 
@@ -158,17 +156,61 @@ node src/basic-rag/query.js
 
 ### What happens when you run query.js
 
-1. `"tell me first movie of salman khan"` → OpenAI → one 1536-dim vector
+1. `"what is reinforced learning?"` → OpenAI → one 1536-dim vector
 2. Qdrant returns the 5 closest chunk vectors + their payloads
 3. Payloads become a labeled context block:
 
    ```
-   File : srk.txt - Paragraph 12 : His first film was ...
+   File : season1.pdf - Page 12 : Reinforcement learning is ...
    File : sam.txt - Paragraph 8 : ...
    ```
 
 4. The LLM gets `context + question` and answers with citations — or says
    "I don't know" if the docs don't contain the answer
+
+---
+
+## How we handle PDFs
+
+PDFs are harder than `.txt` files: a PDF isn't plain text — it's a layout
+format mixing text runs, tables, images and vector graphics. Our strategy:
+
+**1. Extract the text layer, per page.** `loadPdfDocument.js` uses
+`pdfjs-dist` (Mozilla's PDF engine) to pull each page's embedded text:
+
+```js
+const page = await doc.getPage(pageNum);
+const text = (await page.getTextContent()).items.map(i => i.str).join(" ");
+```
+
+Per-page extraction matters because it gives every chunk a `page` number in
+its payload — citations come out as `File: season1.pdf - Page 12`, which is
+far more useful than a flat index.
+
+**2. Split by size, not paragraphs.** Extracted PDF text has no blank lines
+— `\n\n` chunking would make one giant chunk per page. `splitBySize` in
+`index.js` splits each page into ≤1500-char pieces on sentence boundaries so
+chunks stay focused and retrievable.
+
+**3. Batch the embeddings.** A 145-page PDF yields ~300 chunks — too many
+for one API call. `createEmbeddings` now sends batches of 100 in parallel
+and concatenates results in order.
+
+**4. Same collection, richer payload.** PDF chunks go into the same `people`
+collection as `.txt` chunks — retrieval is identical, one search covers
+everything. The only difference is the payload gains `page`.
+
+**Current limits (v1):**
+
+- Only the *text layer* is extracted — images and SVGs are invisible.
+- Tables come out as flattened text (rows become words in sequence), which
+  embeds poorly.
+- Scanned PDFs (no text layer) would return empty pages — needs OCR.
+
+**Natural next steps:** caption images with a vision model
+(`gpt-4o-mini`: "describe this image") and embed the captions as
+`type: "image"` chunks; use a layout-aware parser for real table structure;
+add a `type` field to payloads so retrieval can filter by content kind.
 
 ---
 
@@ -223,7 +265,8 @@ similar in meaning. The standard metric for text embeddings.
 ### Upsert
 
 Insert-or-update: existing id → overwrite, new id → create. Fixed ids make
-re-runs safe; random UUIDs insert fresh points every run.
+re-runs safe; random UUIDs insert fresh points every run (we use UUIDs so
+chunks from different files can't collide).
 
 The two parts of this repo build the point's `vector` differently:
 
@@ -259,8 +302,9 @@ await client.upsert("items", { points });
 ### Chunking
 
 Splitting a document into smaller pieces before embedding — models have input
-limits, and small focused chunks retrieve better than one big blob. Ours is
-paragraph-based. (`src/basic-rag/chunking.js`)
+limits, and small focused chunks retrieve better than one big blob. `.txt`
+files use paragraph boundaries; PDFs use a size cap since their text has no
+blank lines. (`src/basic-rag/chunking.js`)
 
 ```js
 text.trim().split("\n\n").map(c => c.trim()).filter(c => c.length > 0);
@@ -271,8 +315,8 @@ text.trim().split("\n\n").map(c => c.trim()).filter(c => c.length > 0);
 ### Batch embedding
 
 One OpenAI request can take an array of strings and returns a vector for
-each, in the same order — much faster than one call per chunk.
-(`src/basic-rag/createEmbeddings.js`)
+each, in the same order — much faster than one call per chunk. Large docs are
+split into parallel batches of 100. (`src/basic-rag/createEmbeddings.js`)
 
 ```js
 const embeddings = await openai.embeddings.create({
