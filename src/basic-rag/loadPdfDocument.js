@@ -7,19 +7,27 @@ import { getDocument } from "pdfjs-dist/legacy/build/pdf.mjs";
 // through as text (captioning them is a possible v2).
 export async function loadPdfDocument(filePath) {
     const data = new Uint8Array(await readFile(filePath));
-    const doc = await getDocument({ data }).promise;
+    const loadingTask = getDocument({ data });
 
-    const pages = [];
-    for (let pageNum = 1; pageNum <= doc.numPages; pageNum++) {
-        const page = await doc.getPage(pageNum);
-        const content = await page.getTextContent();
-        const text = content.items
-            .map((item) => item.str)
-            .join(" ")
-            .trim();
-        if (text.length > 0) {
-            pages.push({ page: pageNum, text });
+    try {
+        const doc = await loadingTask.promise;
+        const pages = [];
+
+        for (let pageNum = 1; pageNum <= doc.numPages; pageNum++) {
+            const page = await doc.getPage(pageNum);
+            const content = await page.getTextContent();
+            const text = content.items
+                .map((item) => item.str)
+                .join(" ")
+                .trim();
+            if (text.length > 0) {
+                pages.push({ page: pageNum, text });
+            }
         }
+
+        return pages;
+    } finally {
+        // pdfjs-dist exposes cleanup on the loading task, not on the document.
+        await loadingTask.destroy();
     }
-    return pages;
 }

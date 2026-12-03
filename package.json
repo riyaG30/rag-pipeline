@@ -5,8 +5,11 @@
   "license": "ISC",
   "author": "Riya Gupta",
   "type": "module",
-  "main": "index.js",
   "scripts": {
+    "index": "node src/basic-rag/index.js",
+    "query": "node src/basic-rag/query.js",
+    "demo:index": "node src/qdrant-demo/indexing.ts",
+    "demo:search": "node src/qdrant-demo/search.ts",
     "test": "echo \"Error: no test specified\" && exit 1"
   },
   "dependencies": {

@@ -60,7 +60,9 @@ async function indexPdf(filePath) {
     }
 }
 
-// Splits a long page string into configured-size pieces on ". " boundaries
+// Splits a long page string into configured-size pieces on ". " boundaries.
+// If a piece is still too long, splitLargePiece falls back to word/character
+// splitting so tables, slides, or long sentences cannot exceed the limit.
 function splitBySize(text) {
     const sentences = text.split(/(?<=\.)\s+/);
     const parts = [];
@@ -73,5 +75,42 @@ function splitBySize(text) {
         current += sentence + " ";
     }
     if (current.trim()) parts.push(current.trim());
+
+    return parts.flatMap((part) =>
+        part.length <= MAX_CHUNK_CHARS ? [part] : splitLargePiece(part),
+    );
+}
+
+// Fallback for oversized pieces: prefer word boundaries, but hard-split a
+// single extremely long word/token if there is no safe word boundary.
+function splitLargePiece(text) {
+    const words = text.split(/\s+/);
+    const parts = [];
+    let current = "";
+
+    for (const word of words) {
+        if (word.length > MAX_CHUNK_CHARS) {
+            if (current) {
+                parts.push(current);
+                current = "";
+            }
+            for (let i = 0; i < word.length; i += MAX_CHUNK_CHARS) {
+                parts.push(word.slice(i, i + MAX_CHUNK_CHARS));
+            }
+            continue;
+        }
+
+        const nextLength = current
+            ? current.length + 1 + word.length
+            : word.length;
+        if (nextLength > MAX_CHUNK_CHARS) {
+            parts.push(current);
+            current = word;
+        } else {
+            current = current ? `${current} ${word}` : word;
+        }
+    }
+
+    if (current) parts.push(current);
     return parts;
 }

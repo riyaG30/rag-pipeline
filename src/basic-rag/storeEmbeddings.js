@@ -1,5 +1,5 @@
 import { QdrantClient } from "@qdrant/js-client-rest";
-import { randomUUID } from "node:crypto";
+import { createHash } from "node:crypto";
 import dotenv from "dotenv";
 import {
     COLLECTION_NAME,
@@ -20,7 +20,7 @@ const qdrant = new QdrantClient({
     apiKey: process.env.QDRANT_API_KEY,
 });
 
-// Ensure the "people" collection exists; size must match the embedding model
+// Ensure the configured collection exists; vector size must match the embedding model
 try {
     const collections = await qdrant.getCollections();
     const collectionExists = collections.collections.some(
@@ -50,20 +50,23 @@ export async function storeEmbeddings(filePath, chunks, embeddings, pages = []) 
         );
     }
 
-    // Each point: id + vector + payload (payload enables retrieval of raw text)
-    // UUIDs keep ids unique across multiple files — sequential int ids from
-    // different files would collide and overwrite each other's chunks.
-    // Trade-off: re-running inserts fresh points instead of overwriting.
-    const points = chunks.map((chunk, index) => ({
-        id: randomUUID(),
-        vector: embeddings[index],
-        payload: {
-            text: chunk,
-            filePath: filePath,
-            paragraphIndex: index,
-            ...(pages[index] != null && { page: pages[index] }),
-        },
-    }));
+    // Each point: stable id + vector + payload. The id is derived from chunkId,
+    // so re-indexing overwrites the same chunk instead of creating duplicates.
+    const points = chunks.map((chunk, index) => {
+        const chunkId = `${filePath}#${index + 1}`;
+
+        return {
+            id: createStableUuid(chunkId),
+            vector: embeddings[index],
+            payload: {
+                text: chunk,
+                filePath: filePath,
+                paragraphIndex: index + 1,
+                chunkId,
+                ...(pages[index] != null && { page: pages[index] }),
+            },
+        };
+    });
 
     try {
         await qdrant.upsert(COLLECTION_NAME, { points });
@@ -72,4 +75,18 @@ export async function storeEmbeddings(filePath, chunks, embeddings, pages = []) 
             `Failed to upsert points into Qdrant: ${error.message}`,
         );
     }
+}
+
+// Converts a chunkId into a deterministic UUID-shaped string.
+// Same input always produces the same id, which makes Qdrant upsert idempotent.
+function createStableUuid(value) {
+    const hash = createHash("sha256").update(value).digest("hex");
+
+    return [
+        hash.slice(0, 8),
+        hash.slice(8, 12),
+        `5${hash.slice(13, 16)}`,
+        `8${hash.slice(17, 20)}`,
+        hash.slice(20, 32),
+    ].join("-");
 }

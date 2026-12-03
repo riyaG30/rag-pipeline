@@ -4,6 +4,12 @@ import { COLLECTION_NAME, RETRIEVAL_LIMIT } from "../config.js";
 
 dotenv.config();
 
+if (!process.env.QDRANT_URL || !process.env.QDRANT_API_KEY) {
+    throw new Error(
+        "QDRANT_URL and QDRANT_API_KEY must be set. Add them to your .env file.",
+    );
+}
+
 // Same cluster we indexed into — search must hit the same collection
 const qdrant = new QdrantClient({
     url: process.env.QDRANT_URL,
@@ -15,7 +21,7 @@ export async function retrieveChunks(embedding) {
     const results = await qdrant.query(COLLECTION_NAME, {
         query: embedding, // cosine similarity against stored vectors
         with_payload: true, // return the stored text + metadata too
-        limit: RETRIEVAL_LIMIT, // top most similar chunks
+        limit: RETRIEVAL_LIMIT, // top matching chunks
     });
     return results.points;
 }

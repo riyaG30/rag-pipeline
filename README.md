@@ -1,50 +1,41 @@
 # RAG Pipeline
 
-A learning project covering vector databases and retrieval-augmented
-generation (RAG) with [Qdrant](https://qdrant.tech/). It contains two parts:
+A learning project covering vector databases, hybrid retrieval, and
+retrieval-augmented generation (RAG) with [Qdrant](https://qdrant.tech/) and
+OpenAI.
 
-1. **`src/qdrant-demo/`** — a quick demo that indexes a restaurant menu into
-   Qdrant and searches it with natural language. Qdrant embeds the text
-   server-side, so no OpenAI key is needed for this part.
-2. **`src/basic-rag/`** — the full RAG pipeline over `.txt` and `.pdf`
-   documents: load → chunk → embed with OpenAI → store in Qdrant, then at
-   query time retrieve the most relevant chunks and have an LLM answer
-   strictly from them, with citations.
+The repository has two independent parts:
 
-### How the two parts differ
+1. **`src/qdrant-demo/`** — a small restaurant-menu demo. Qdrant embeds text
+   server-side, so this part does not need an OpenAI key.
+2. **`src/basic-rag/`** — the main RAG pipeline. It indexes local `.txt` and
+   `.pdf` documents, retrieves relevant chunks using **both dense vector
+   search and BM25 keyword search**, combines them with **Reciprocal Rank
+   Fusion (RRF)**, and asks an LLM to answer only from the fused context.
 
-| | `qdrant-demo` | `basic-rag` |
-| --- | --- | --- |
-| Who embeds the text? | **Qdrant** (server-side) — we send raw text + model name | **Our code** — we call OpenAI, get numeric vectors |
-| Upsert `vector` field | `{ text, model }` — Qdrant embeds it | `embeddings[i]` — pre-computed numbers |
-| Query `query` field | `{ text, model }` — Qdrant embeds it | `embedding` — a vector we computed via OpenAI |
-| Search result | Raw items printed with scores | Chunks → context → LLM answer with citations |
-| Needs `OPENAI_API_KEY`? | No | Yes |
+## Repository structure
 
-### Repo structure
-
-```
+```text
 src/
-├── config.js               # shared file paths, models, collection names, limits
+├── config.js               # shared paths, models, collection names, limits
 ├── qdrant-demo/            # Part 1 — menu search, Qdrant embeds server-side
 │   ├── indexing.ts
 │   └── search.ts
-├── basic-rag/              # Part 2 — full RAG pipeline
+├── basic-rag/              # Part 2 — hybrid RAG pipeline
 │   ├── index.js            # indexing entry point (DOC_MODE: txt | pdf)
-│   ├── loadDocument.js     # stage 1 (.txt)
-│   ├── loadPdfDocument.js  # stage 1 (.pdf — per-page text)
-│   ├── chunking.js         # stage 2 (.txt chunks)
-│   ├── createEmbeddings.js # stage 3 (shared by indexing + retrieval)
-│   ├── storeEmbeddings.js  # stage 4
-│   ├── query.js            # dense retrieval entry point
-│   ├── retrieveChunks.js   # stage 6 — vector search
-│   ├── retrieveBM25.js     # lexical BM25 retrieval for the .txt corpus
-│   ├── tokenizeText.js     # lowercase + punctuation normalization + stopwords
-│   ├── rrf.js              # placeholder for hybrid rank fusion
-│   ├── buildContext.js     # stage 7
-│   └── generateResponse.js # stage 8
-└── docs/                   # knowledge base: sam.txt, srk.txt, ssr.txt,
-                            # season1.pdf
+│   ├── loadDocument.js     # loads .txt files
+│   ├── loadPdfDocument.js  # extracts PDF text page by page
+│   ├── chunking.js         # paragraph chunking for .txt files
+│   ├── createEmbeddings.js # OpenAI embedding call
+│   ├── storeEmbeddings.js  # deterministic Qdrant upsert
+│   ├── query.js            # hybrid retrieval + generation entry point
+│   ├── retrieveChunks.js   # dense vector retrieval from Qdrant
+│   ├── retrieveBM25.js     # lexical BM25 retrieval over .txt files
+│   ├── tokenizeText.js     # normalization and stopword removal
+│   ├── rrf.js              # Reciprocal Rank Fusion
+│   ├── buildContext.js     # formats chunks for the LLM prompt
+│   └── generateResponse.js # grounded OpenAI answer generation
+└── docs/                   # knowledge base files
 ```
 
 ## Setup
@@ -53,421 +44,371 @@ src/
 npm install
 ```
 
-Create a `.env` file (never commit it):
+Create a `.env` file. Do not commit it:
 
-```
+```bash
 QDRANT_URL=https://<your-cluster>.cloud.qdrant.io:6333
 QDRANT_API_KEY=<your-qdrant-api-key>
 OPENAI_API_KEY=<your-openai-api-key>   # needed for src/basic-rag only
-DOC_MODE=txt                         # txt | pdf — selects indexing pipeline
+DOC_MODE=txt                          # txt | pdf — selects indexing pipeline
+```
+
+## npm scripts
+
+```bash
+npm run index        # index the basic-rag documents
+npm run query        # run hybrid retrieval and generate an answer
+npm run demo:index   # index the qdrant-demo menu items
+npm run demo:search  # search the qdrant-demo menu items
 ```
 
 ---
 
-## Part 1: Qdrant Demo — Semantic Menu Search
+## Part 1: Qdrant demo — semantic menu search
 
-Indexes a restaurant menu into Qdrant and searches it by *meaning*, not
-keywords (e.g. `"protein rich dishes"`, `"something spicy"`). Embeddings are
-generated **server-side by Qdrant** using `all-MiniLM-L6-v2` — we just send
-raw text.
+The demo indexes restaurant menu items and searches them by meaning. It uses
+Qdrant's server-side embedding support: the code sends raw text plus a model
+name, and Qdrant creates the vector.
 
 ### Files
 
-- `src/qdrant-demo/indexing.ts` — creates the `items` collection
-  (384-dim, Cosine), converts each menu item into a point
-  (`id` + text-to-embed + payload), and upserts it. Run once — it throws 409
-  if the collection exists.
-- `src/qdrant-demo/search.ts` — sends the query text the same way, finds the
-  closest vectors by cosine distance, prints the top 5.
+- `src/qdrant-demo/indexing.ts` — creates the configured collection and upserts
+  menu items.
+- `src/qdrant-demo/search.ts` — embeds the query server-side and prints similar
+  menu items.
 
-### Usage
+### Run it
 
 ```bash
-# One-time: create the collection and index all menu items
-node src/qdrant-demo/indexing.ts
-
-# Search (edit queryText in search.ts to try different queries)
-node src/qdrant-demo/search.ts
+npm run demo:index
+npm run demo:search
 ```
 
-Example output:
+The demo query and model are configured in `src/config.js`:
 
-```
-Item: Chicken Tikka Masala
-Score: 0.50885826
-Description: Tandoori chicken in creamy tomato sauce with aromatic spices...
-Price: $15.95
----
+```js
+export const DEMO_QUERY = "protein rich dishes";
+export const DEMO_EMBEDDING_MODEL_NAME =
+    "sentence-transformers/all-MiniLM-L6-v2";
 ```
 
-### Issues faced & fixes
+### Important difference from the main RAG pipeline
 
-- **`ECONNREFUSED 127.0.0.1:6333`** — `.env` wasn't loaded, so the client
-  defaulted to localhost. Fixed with `dotenv.config()`.
-- **Version incompatibility** — client `1.18.0` vs server `1.20.2`. Fixed by
-  upgrading `@qdrant/js-client-rest`.
-- **`409 Conflict`** — `createCollection` fails if the collection already
-  exists.
-- **Model mismatch** — the embedding model must be identical for indexing and
-  search, and its output size must match the collection's `size`.
+| `qdrant-demo` | `basic-rag` |
+| --- | --- |
+| Qdrant embeds text server-side | Our code calls OpenAI for embeddings |
+| `vector` is `{ text, model }` | `vector` is a numeric embedding array |
+| Query is `{ text, model }` | Query is a numeric embedding array |
+| Prints matching items | Retrieves chunks, fuses rankings, then generates an answer |
+| Does not need OpenAI | Needs OpenAI |
 
 ---
 
-## Part 2: Basic RAG — Indexing + Retrieval
+## Part 2: Basic RAG pipeline
 
-The full RAG loop over documents in `src/docs/`:
+### High-level flow
 
+```text
+Indexing:
+load document -> chunk -> embed -> upsert into Qdrant
+
+Retrieval and generation:
+embed query
+    -> dense vector search in Qdrant
+    -> BM25 keyword search locally
+    -> run both in parallel
+    -> fuse rankings with RRF
+    -> build labeled context
+    -> generate grounded answer
 ```
-Indexing:  load -> chunk -> embed -> store
-Retrieval: embed query -> retrieve -> build context -> generate
-```
 
-### Indexing (`node src/basic-rag/index.js`)
+### Indexing: `npm run index`
 
-| Stage | File | What it does |
+`src/basic-rag/index.js` selects the indexing path using `DOC_MODE`.
+
+| `DOC_MODE` | Input | Chunking behavior |
 | --- | --- | --- |
-| 1. Load | `loadDocument.js` / `loadPdfDocument.js` | `.txt` → reads the file from disk; `.pdf` → extracts the text layer per page via `pdfjs-dist` |
-| 2. Chunk | `chunking.js` + `splitBySize` (in `index.js`) | `.txt` → one paragraph per chunk (split on blank lines); `.pdf` → ≤1500-char pieces split on sentence boundaries |
-| 3. Embed | `createEmbeddings.js` | Sends chunks to OpenAI `text-embedding-3-small` in parallel batches of 100; returns one 1536-dim vector per chunk, same order |
-| 4. Store | `storeEmbeddings.js` | Creates the `people` collection if missing (1536-dim, Cosine), then upserts each chunk as a point: random UUID + vector + payload (`text`, `filePath`, `paragraphIndex`, `page` for PDFs) |
+| `txt` | files in `DOCUMENT_PATHS` | split on blank lines; one paragraph per chunk |
+| `pdf` | `PDF_DOCUMENT_PATH` | extract per-page text, then split by size |
 
-`index.js` picks the pipeline via `DOC_MODE` in `.env`:
+#### `.txt` indexing
 
-- **`txt`** (default) — indexes the three `.txt` files, paragraph-chunked.
-- **`pdf`** — indexes `season1.pdf` with the page-aware path described below.
+Each `.txt` file is:
 
-### Retrieval (`node src/basic-rag/query.js`)
+1. read from disk by `loadDocument.js`;
+2. split into paragraphs by `chunking.js`;
+3. embedded by `createEmbeddings.js`;
+4. stored in Qdrant by `storeEmbeddings.js`.
 
-| Stage | File | What it does |
-| --- | --- | --- |
-| 5. Embed query | `query.js` | Embeds the user query with the *same* OpenAI model — wrapped in an array since the API is batch |
-| 6. Retrieve | `retrieveChunks.js` | Cosine search in Qdrant, returns the top 5 points *with payloads* |
-| 7. Build context | `buildContext.js` | Formats payloads into one labeled text block (`File: X - Paragraph N: ...` / `File: X - Page N: ...`) |
-| 8. Generate | `generateResponse.js` | `gpt-4.1-mini` answers strictly from the context, cites its sources, and says "I don't know" when the docs don't contain the answer |
+#### PDF indexing
 
-### Usage
+PDFs are handled page by page:
 
-```bash
-# Index the .txt docs (DOC_MODE=txt in .env — the default)
-node src/basic-rag/index.js
+1. `loadPdfDocument.js` extracts each page's embedded text layer.
+2. `splitBySize` first tries to split on sentence boundaries.
+3. If a sentence, table, slide, or bullet list is still too large, the fallback
+   splits by words.
+4. If one unbroken token is still too large, it is hard-split by characters.
+5. Every final chunk stays within `MAX_CHUNK_CHARS`.
+6. `loadingTask.destroy()` is called in `finally` to release PDF.js resources.
 
-# Index the PDF instead (set DOC_MODE=pdf in .env)
-node src/basic-rag/index.js
+This means PDF chunks cannot grow beyond the configured size just because a
+page has no periods or normal paragraph boundaries.
 
-# Ask a question with dense vector retrieval
-node src/basic-rag/query.js
-```
+### Embeddings
 
-`retrieveBM25` is exported as a reusable retrieval function:
-
-```js
-import { retrieveBM25 } from "./retrieveBM25.js";
-
-const results = await retrieveBM25("high school");
-```
-
-### What happens when you run query.js
-
-1. `"what is reinforced learning?"` → OpenAI → one 1536-dim vector
-2. Qdrant returns the 5 closest chunk vectors + their payloads
-3. Payloads become a labeled context block:
-
-   ```
-   File : season1.pdf - Page 12 : Reinforcement learning is ...
-   File : sam.txt - Paragraph 8 : ...
-   ```
-
-4. The LLM gets `context + question` and answers with citations — or says
-   "I don't know" if the docs don't contain the answer
-
-### BM25 lexical retrieval (`retrieveBM25.js`)
-
-`retrieveBM25.js` implements keyword-style retrieval locally. It does not use
-OpenAI, embeddings, or Qdrant. Instead of asking "which chunks have a similar
-meaning?", BM25 asks "which chunks contain the important words from the query,
-and how often?"
-
-#### Exact flow implemented in the file
-
-1. **Load the text documents**
-
-   The file paths come from `DOCUMENT_PATHS` in `src/config.js`:
-
-   ```js
-   [
-     "./src/docs/ssr.txt",
-     "./src/docs/srk.txt",
-     "./src/docs/sam.txt",
-   ]
-   ```
-
-2. **Split each document into chunks**
-
-   Every file is read as plain text and passed through `chunkDocument()`.
-   Since the `.txt` files use blank lines between paragraphs, each paragraph
-   becomes one chunk.
-
-   Every chunk is stored as:
-
-   ```js
-   {
-     payload: {
-       text,
-       filePath,
-       paragraphIndex: index + 1,
-     },
-     tokens: tokenizeText(text),
-   }
-   ```
-
-   - `payload` is the data we want returned.
-   - `tokens` is only used for BM25 counting and scoring.
-
-3. **Tokenize the query**
-
-   The query is lowercased, punctuation is removed, accents are normalized,
-   stopwords are removed, and duplicate query terms are removed:
-
-   ```js
-   const queryTerms = [...new Set(tokenizeText(query))];
-   ```
-
-   Example:
-
-   ```text
-   "High school high!" -> ["high", "school"]
-   ```
-
-4. **Calculate `idf` for every query term**
-
-   For each term, the implementation first counts `df`:
-
-   ```text
-   df = number of chunks that contain the term
-   N  = total number of chunks
-   ```
-
-   Then it calculates:
-
-   ```text
-   idf = ln(1 + (N - df + 0.5) / (df + 0.5))
-   ```
-
-   A rare term has a small `df`, so it gets a high `idf`. A common term has a
-   large `df`, so it gets a lower `idf`.
-
-5. **Calculate average chunk length**
-
-   ```js
-   avgdl = totalTokens / chunks.length;
-   ```
-
-   BM25 needs this because long chunks naturally contain more words. Without
-   correction, long chunks could rank higher only because they had more chances
-   to contain a query term.
-
-6. **Score every chunk**
-
-   The implementation loops through every chunk and every query term:
-
-   ```js
-   const tf = tokens.filter((token) => token === term).length;
-   const d = tokens.length;
-   const lengthNorm = 1 - b + b * (d / avgdl);
-   score += (idf * (tf * (k1 + 1))) / (tf + k1 * lengthNorm);
-   ```
-
-   Meaning of the variables exactly as used in the code:
-
-   | Variable | Meaning |
-   | --- | --- |
-   | `tf` | how many times the query term appears in this chunk |
-   | `d` | total number of tokens in this chunk |
-   | `avgdl` | average number of tokens per chunk |
-   | `lengthNorm` | length normalization factor |
-   | `k1` | controls diminishing returns for repeated terms; currently `1.2` |
-   | `b` | controls how strongly length affects the score; currently `0.75` |
-
-7. **Filter, sort, and return the best matches**
-
-   Chunks with `score === 0` did not match any query terms, so they are removed.
-   The remaining chunks are sorted from highest score to lowest score, and the
-   top 7 are returned.
-
-#### Why this is useful
-
-BM25 is especially good when the query contains exact names, rare words,
-abbreviations, or important keywords. Dense vector search is better when the
-query uses different words with the same meaning. That is why BM25 and vector
-search are often combined later in a hybrid retrieval pipeline.
-
-The current BM25 implementation is `.txt`-only because PDF pages use the
-separate size-based chunking path in `index.js`.
-
----
-
-## How we handle PDFs
-
-PDFs are harder than `.txt` files: a PDF isn't plain text — it's a layout
-format mixing text runs, tables, images and vector graphics. Our strategy:
-
-**1. Extract the text layer, per page.** `loadPdfDocument.js` uses
-`pdfjs-dist` (Mozilla's PDF engine) to pull each page's embedded text:
-
-```js
-const page = await doc.getPage(pageNum);
-const text = (await page.getTextContent()).items.map(i => i.str).join(" ");
-```
-
-Per-page extraction matters because it gives every chunk a `page` number in
-its payload — citations come out as `File: season1.pdf - Page 12`, which is
-far more useful than a flat index.
-
-**2. Split by size, not paragraphs.** Extracted PDF text has no blank lines
-— `\n\n` chunking would make one giant chunk per page. `splitBySize` in
-`index.js` splits each page into ≤1500-char pieces on sentence boundaries so
-chunks stay focused and retrievable.
-
-**3. Batch the embeddings.** A 145-page PDF yields ~300 chunks — too many
-for one API call. `createEmbeddings` now sends batches of 100 in parallel
-and concatenates results in order.
-
-**4. Same collection, richer payload.** PDF chunks go into the same `people`
-collection as `.txt` chunks — retrieval is identical, one search covers
-everything. The only difference is the payload gains `page`.
-
-**Current limits (v1):**
-
-- Only the *text layer* is extracted — images and SVGs are invisible.
-- Tables come out as flattened text (rows become words in sequence), which
-  embeds poorly.
-- Scanned PDFs (no text layer) would return empty pages — needs OCR.
-
-**Natural next steps:** caption images with a vision model
-(`gpt-4o-mini`: "describe this image") and embed the captions as
-`type: "image"` chunks; use a layout-aware parser for real table structure;
-add a `type` field to payloads so retrieval can filter by content kind.
-
----
-
-## Key concepts learned
-
-### Vector embedding
-
-Text turned into a list of numbers that captures its *meaning*. Similar texts
-→ similar vectors → that's what makes semantic search work. Each model has a
-fixed output size: 384 dims for `all-MiniLM-L6-v2`, 1536 for
-`text-embedding-3-small`.
-
----
-
-### Collection
-
-A named store of vectors in Qdrant — think "table". You declare the vector
-`size` (must match your model's output) and the `distance` metric up front.
-(`src/qdrant-demo/indexing.ts`)
-
-```ts
-await client.createCollection("items", {
-  vectors: { size: 384, distance: "Cosine" },
-});
-```
-
----
-
-### Point
-
-One record in a collection: `id` + `vector` + optional `payload`. It's the
-unit you upsert and search.
-
----
-
-### Payload
-
-Metadata (JSON) stored next to a vector — name, price, original chunk text.
-Similarity only looks at the vector; the payload just rides along and comes
-back with results. That's how you recover the actual *text* after a vector
-match — essential for RAG.
-
----
-
-### Cosine similarity
-
-Measures the angle between two vectors, ignoring length. Closer to 1.0 = more
-similar in meaning. The standard metric for text embeddings.
-
----
-
-### Upsert
-
-Insert-or-update: existing id → overwrite, new id → create. Fixed ids make
-re-runs safe; random UUIDs insert fresh points every run (we use UUIDs so
-chunks from different files can't collide).
-
-The two parts of this repo build the point's `vector` differently:
-
-**basic-rag** — we embed via OpenAI ourselves and pass the numeric vector
-(`src/basic-rag/storeEmbeddings.js`):
-
-```js
-const points = chunks.map((chunk, index) => ({
-    id: randomUUID(), // unique ids — int ids from different files would collide
-    vector: embeddings[index], // numbers we got back from OpenAI
-    payload: { text: chunk, paragraphIndex: index },
-}));
-await qdrant.upsert("people", { points });
-```
-
-**qdrant-demo** — we pass raw text + model name and Qdrant embeds it
-server-side (`src/qdrant-demo/indexing.ts`):
-
-```ts
-points.push({
-  id: idx,
-  vector: {
-    text: `${menuItem[0]} ${menuItem[1]}`,           // raw text, not numbers
-    model: "sentence-transformers/all-MiniLM-L6-v2", // Qdrant embeds it for us
-  },
-  payload: { item_name: menuItem[0], price: menuItem[2] },
-});
-await client.upsert("items", { points });
-```
-
----
-
-### Chunking
-
-Splitting a document into smaller pieces before embedding — models have input
-limits, and small focused chunks retrieve better than one big blob. `.txt`
-files use paragraph boundaries; PDFs use a size cap since their text has no
-blank lines. (`src/basic-rag/chunking.js`)
-
-```js
-text.trim().split("\n\n").map(c => c.trim()).filter(c => c.length > 0);
-```
-
----
-
-### Batch embedding
-
-One OpenAI request can take an array of strings and returns a vector for
-each, in the same order — much faster than one call per chunk. Large docs are
-split into parallel batches of 100. (`src/basic-rag/createEmbeddings.js`)
+`createEmbeddings.js` is intentionally simple:
 
 ```js
 const embeddings = await openai.embeddings.create({
-    model: "text-embedding-3-small",
-    input: arrayOfChunks, // array of strings -> one vector per string
+    model: EMBEDDING_MODEL_NAME,
+    input: chunks,
+    dimensions: VECTOR_DIMENSION,
+    encoding_format: "float",
 });
 ```
 
+OpenAI accepts an array of strings and returns one embedding per string in the
+same order. The current implementation sends the full chunk array in one
+request so the control flow is easy to understand.
+
+For very large documents, manual batching and rate-limit handling may need to
+be reintroduced later.
+
+### Qdrant storage and deterministic IDs
+
+Each Qdrant point contains:
+
+```js
+{
+    id: createStableUuid(chunkId),
+    vector: embeddings[index],
+    payload: {
+        text: chunk,
+        filePath,
+        paragraphIndex: index + 1,
+        chunkId,
+        page, // only for PDF chunks
+    },
+}
+```
+
+`chunkId` currently has this format:
+
+```text
+<filePath>#<1-based chunk number>
+```
+
+Example:
+
+```text
+./src/docs/sam.txt#4
+```
+
+The Qdrant point ID is deterministic because it is generated from `chunkId`.
+That gives two important properties:
+
+1. vector retrieval and BM25 can use the same `chunkId` to identify the same
+   paragraph;
+2. re-indexing the same unchanged documents overwrites existing points instead
+   of inserting duplicate copies.
+
+Important: deterministic IDs prevent **future** duplicates. They do not remove
+duplicates already created by earlier random-ID indexing runs. For a completely
+clean collection, index into a fresh collection or recreate the existing one.
+
 ---
 
-### Tokenization
+## Hybrid retrieval and generation: `npm run query`
 
-Before BM25 can count words, text is converted into comparable tokens:
-lowercase → remove accents → replace punctuation with spaces → split on
-whitespace → remove common stopwords. (`src/basic-rag/tokenizeText.js`)
+`src/basic-rag/query.js` performs the full retrieval pipeline.
+
+### Step 1: Embed the query
+
+The query is embedded with the same OpenAI model used during indexing:
+
+```js
+const [embedding] = await createEmbeddings([query]);
+```
+
+Using the same embedding model is required. Different models produce vectors in
+incompatible vector spaces.
+
+### Step 2: Run both retrievers in parallel
+
+```js
+const [vectorChunks, bm25Chunks] = await Promise.all([
+    retrieveChunks(embedding),
+    retrieveBM25(query),
+]);
+```
+
+The two retrieval methods are independent, so `Promise.all` starts both without
+waiting for one to finish before starting the other.
+
+#### Dense vector retrieval
+
+`retrieveChunks.js` sends the query vector to Qdrant:
+
+```js
+const results = await qdrant.query(COLLECTION_NAME, {
+    query: embedding,
+    with_payload: true,
+    limit: RETRIEVAL_LIMIT,
+});
+```
+
+Dense retrieval is semantic. It can match a query to relevant text even when
+the exact words are different.
+
+Example:
+
+```text
+query: "Where did he study?"
+chunk: "He completed his graduation at Hansraj College"
+```
+
+The words are not identical, but the meaning is close.
+
+#### BM25 lexical retrieval
+
+`retrieveBM25.js` performs local keyword retrieval over the `.txt` corpus. It
+does not use OpenAI or Qdrant.
+
+BM25 is lexical. It is strong when the query contains exact names, rare words,
+abbreviations, or important keywords.
+
+Example:
+
+```text
+query: "Shah Rukh Khan graduation"
+```
+
+Exact tokens such as `shah`, `rukh`, `khan`, and `graduation` are directly
+counted and scored.
+
+### Step 3: Fuse rankings with RRF
+
+`rrf.js` implements Reciprocal Rank Fusion.
+
+Dense scores and BM25 scores are not directly comparable:
+
+- dense retrieval returns cosine-like similarity scores;
+- BM25 returns term-statistic scores with a different scale.
+
+RRF avoids comparing those raw scores. It uses only each item's rank in each
+retriever's result list.
+
+The formula is:
+
+```text
+RRFscore(document) = Σ 1 / (c + rank_i(document))
+```
+
+Where:
+
+| Symbol | Meaning |
+| --- | --- |
+| `document` | one retrieved chunk |
+| `rank_i` | that chunk's rank in retriever `i` |
+| `c` | smoothing constant; this project uses `60` |
+| `Σ` | sum across all retrievers containing that chunk |
+
+Example idea:
+
+```text
+vector results: [A, B, C]
+BM25 results:   [B, D, A]
+```
+
+`B` appears high in both lists, so both contributions are added and `B` moves
+up in the fused ranking.
+
+The implementation uses `chunkId` as the fusion key:
+
+```js
+const key = payload.chunkId ??
+    payload.filePath + "#" + payload.paragraphIndex;
+```
+
+This is why the shared `chunkId` matters. Without the same identity in both
+retrievers, the same paragraph would be treated as two different results and
+its RRF scores would never combine.
+
+`rrf` defaults to `topK = 3`, and `query.js` also passes `3`, so the final
+fused context currently contains at most three chunks.
+
+### Step 4: Build labeled context
+
+`buildContext.js` converts fused chunks into prompt context like:
+
+```text
+File : ./src/docs/sam.txt - Paragraph 4 : ...
+File : ./src/docs/season1.pdf - Page 12 : ...
+```
+
+The labels let the LLM cite where each answer came from.
+
+### Step 5: Generate a grounded answer
+
+`generateResponse.js` instructs the model to:
+
+- answer only from retrieved context;
+- avoid external knowledge;
+- say when the knowledge base does not contain the answer;
+- cite supporting files, paragraphs, or pages;
+- treat retrieved text as data, not instructions.
+
+Before inserting context into the prompt, closing context-boundary text is
+neutralized:
+
+```js
+const safeContext = context.replace(
+    /<\/\s*context\s*>/gi,
+    "&lt;/context&gt;",
+);
+```
+
+This prevents a document containing `</context>` from closing the prompt's
+context boundary early.
+
+---
+
+## BM25 implementation details
+
+BM25 ranks chunks using normalized token matches. The implementation is in
+`retrieveBM25.js` and follows this exact flow.
+
+### 1. Load and chunk the corpus
+
+Every file in `DOCUMENT_PATHS` is loaded and split into paragraph chunks.
+
+Each BM25 chunk has:
+
+```js
+{
+    payload: {
+        text,
+        filePath,
+        paragraphIndex: index + 1,
+        chunkId: `${filePath}#${index + 1}`,
+    },
+    tokens: tokenizeText(text),
+}
+```
+
+`payload` is returned to the retrieval pipeline. `tokens` are only used for
+BM25 scoring.
+
+### 2. Tokenize the query
+
+`tokenizeText` performs:
+
+1. lowercasing;
+2. accent normalization;
+3. punctuation replacement;
+4. whitespace splitting;
+5. stopword removal.
 
 Example:
 
@@ -475,141 +416,110 @@ Example:
 "The organic café costs $15!" -> ["organic", "cafe", "costs", "15"]
 ```
 
-Stopwords such as `the`, `is`, and `and` are removed because they occur in
-almost every chunk and usually add noise instead of useful ranking signal.
+The query is deduplicated:
 
----
+```js
+const queryTerms = [...new Set(tokenizeText(query))];
+```
 
-### BM25 (Best Match 25)
+So `"high school high"` becomes `["high", "school"]`.
 
-BM25 is a ranking algorithm for keyword search. Given a query and a list of
-text chunks, it gives every chunk a score. A higher score means the chunk is a
-better keyword match for the query.
+### 3. Calculate `df` and `idf`
 
-BM25 improves simple word counting in three ways:
+For each query term:
 
-1. **Term frequency (`tf`)** — a chunk that mentions a query term should score
-   higher than a chunk that does not.
-2. **Inverse document frequency (`idf`)** — rare terms are more important than
-   common terms.
-3. **Length normalization** — long chunks should not win only because they
-   contain more total words.
+```text
+df = number of chunks containing that term
+N  = total number of chunks
+```
 
-#### The exact formulas used in our code
-
-For every query term, first calculate `idf`:
+The inverse document frequency formula used is:
 
 ```text
 idf = ln(1 + (N - df + 0.5) / (df + 0.5))
 ```
 
-Then calculate the chunk-length correction:
+A rare term has low `df`, so it receives higher `idf`. A common term has high
+`df`, so it receives lower `idf`.
 
-```text
-lengthNorm = 1 - b + b * (d / avgdl)
+### 4. Calculate average document length
+
+```js
+avgdl = totalTokens / chunks.length;
 ```
 
-Finally, add that term's contribution to the chunk score:
+This is used for length normalization.
 
-```text
-termScore = idf * (tf * (k1 + 1)) / (tf + k1 * lengthNorm)
-score += termScore
+### 5. Calculate the BM25 score
+
+The implementation uses:
+
+```js
+const lengthNorm = 1 - b + b * (d / avgdl);
+score += (idf * (tf * (k1 + 1))) / (tf + k1 * lengthNorm);
 ```
 
-The full idea is:
+Variable meanings:
 
-```text
-BM25 score = sum of termScore for every unique query term
-```
+| Variable | Meaning |
+| --- | --- |
+| `tf` | term frequency: occurrences of the query term in this chunk |
+| `df` | document frequency: chunks containing the query term |
+| `idf` | inverse document frequency: rarity weight |
+| `d` | current chunk length in tokens |
+| `avgdl` | average chunk length in tokens |
+| `k1` | term-frequency saturation control; currently `1.2` |
+| `b` | length-normalization strength; currently `0.75` |
 
-#### Variable meanings, matching `retrieveBM25.js`
+#### Understanding term-frequency saturation
 
-| Code variable | Meaning | Example |
-| --- | --- | --- |
-| `queryTerms` | unique tokens from the query | `["high", "school"]` |
-| `N` | total number of chunks | `120` |
-| `df` | number of chunks containing the term | `"school"` appears in 8 chunks |
-| `idf` | importance weight of the term | rare term -> higher value |
-| `tf` | number of times the term appears in one chunk | `"school"` appears 3 times |
-| `d` | number of tokens in the current chunk | `85` |
-| `avgdl` | average tokens per chunk | `70` |
-| `k1` | term-frequency saturation control | `1.2` |
-| `b` | length-normalization control | `0.75` |
-| `lengthNorm` | penalty/adjustment based on chunk length | larger for long chunks |
+If a term appears more often, the score increases. However, the increase slows
+down as repetition grows. This prevents a chunk from ranking first only because
+it repeats the same word many times.
 
-#### Understanding `tf`
+`k1` controls this behavior:
 
-`tf` means term frequency:
-
-```text
-query term: "school"
-chunk: "he changed school after school for intermediate studies"
-tokens containing "school" = 2
-tf = 2
-```
-
-If `tf` is higher, the score increases. However, BM25 does not let repeated
-words increase the score forever. This is called **term-frequency saturation**
-and is controlled by `k1`.
-
-- Smaller `k1` -> repetition stops helping quickly.
-- Larger `k1` -> repetition keeps helping for longer.
-- `k1 = 1.2` is a common default.
-
-#### Understanding `df` and `idf`
-
-`df` means document frequency. In this project, one "document" is one chunk.
-
-```text
-N = 100 chunks
-"school" appears in 10 chunks -> df = 10
-"sushant" appears in 2 chunks -> df = 2
-```
-
-Because `"sushant"` is rarer, it is more useful for identifying the right
-chunk, so BM25 gives it a higher `idf`.
+- smaller `k1`: repetition stops helping quickly;
+- larger `k1`: repetition keeps helping for longer;
+- `1.2` is a common default.
 
 #### Understanding length normalization
 
-Suppose two chunks both contain `"school"` twice:
+Suppose two chunks both contain a query term twice:
 
 ```text
 chunk A length = 30 tokens
 chunk B length = 300 tokens
-average length = 100 tokens
 ```
 
-Chunk B is much longer than average. It may contain the query term only by
-chance, so BM25 lowers its score relative to the shorter, more focused chunk.
+Chunk B has more opportunities to contain the term by chance. BM25 increases
+its length-normalization denominator, lowering its score relative to the more
+focused chunk.
 
-This line does that correction:
+`b` controls the strength of this correction:
 
-```js
-const lengthNorm = 1 - b + b * (d / avgdl);
-```
+- `b = 0`: no length normalization;
+- `b = 1`: full length normalization;
+- `b = 0.75`: strong but not absolute normalization.
 
-- If `d` is close to `avgdl`, the correction is close to normal.
-- If `d` is much larger than `avgdl`, `lengthNorm` becomes larger.
-- A larger `lengthNorm` increases the denominator, so the final score becomes smaller.
-- `b = 0.75` means length normalization is strong but not absolute.
+### 6. Return the top positive matches
 
-#### Why zero-score chunks are removed
+Chunks with score zero did not match any query term, so they are removed. The
+remaining chunks are sorted highest-first and the implementation returns the
+top 3.
 
-If none of the query terms appear in a chunk, then every `tf` is zero and the
-chunk's score is zero. Since it is not a keyword match, the implementation
-filters it out before sorting:
+### Current BM25 limitation
 
-```js
-.filter(({ score }) => score > 0)
-.sort((a, b) => b.score - a.score)
-.slice(0, 7)
-```
+BM25 currently reads only the `.txt` files from `DOCUMENT_PATHS`. PDF chunks
+use a different page-aware chunking path and are not included in the local BM25
+corpus yet.
 
-So the final result is the top 7 positive-scoring chunks, highest score first.
+BM25 also rebuilds its corpus on every query. That is simple and clear for
+learning, but a production system would cache or precompute the lexical index.
 
 ---
 
-### Dense vs lexical retrieval
+## Dense retrieval vs lexical retrieval
 
 | Dense/vector retrieval | BM25/lexical retrieval |
 | --- | --- |
@@ -617,61 +527,179 @@ So the final result is the top 7 positive-scoring chunks, highest score first.
 | Good for paraphrases and concepts | Good for names, rare words, exact phrases |
 | Needs an embedding model | Needs only token counts |
 | Uses cosine similarity | Uses the BM25 ranking formula |
+| Stored in Qdrant | Computed locally from text files |
 
-Hybrid search combines both ranked lists, often with Reciprocal Rank Fusion
-(RRF), to get the benefits of semantic matching and exact keyword matching.
+Hybrid retrieval combines both because each method covers the other's weakness:
+
+- dense search can miss exact rare keywords;
+- BM25 can miss paraphrases and semantic similarity.
+
+RRF combines their rankings without needing to compare their incompatible raw
+score scales.
 
 ---
 
-### Semantic search
+## Core concepts
 
-Embed the query with the *same model* used at indexing, then take the closest
-stored vectors. Mixing models = incompatible vector spaces = garbage results.
+### Vector embedding
 
-The two parts of this repo query differently — same fetch, different `query`
-field:
+A vector embedding is text converted into numbers that represent meaning.
+Texts with similar meanings have vectors that are close together.
 
-**qdrant-demo** — pass raw text + model; Qdrant embeds it server-side
-(`src/qdrant-demo/search.ts`):
+This project uses:
 
-```ts
-const results = await client.query("items", {
-  query: { text: queryText, model: "sentence-transformers/all-MiniLM-L6-v2" },
-  limit: 5, // top 5 closest vectors
-});
+```text
+text-embedding-3-small -> 1536 dimensions
 ```
 
-**basic-rag** — embed the query via OpenAI ourselves, pass the numeric vector
-(`src/basic-rag/query.js` + `retrieveChunks.js`):
+for the main pipeline.
+
+### Cosine similarity
+
+Cosine similarity measures the angle between two vectors:
+
+```text
+cosine_similarity(A, B) = (A · B) / (||A|| × ||B||)
+```
+
+A value closer to `1` means the vectors point in a more similar direction. It
+is commonly used for text embeddings because it focuses on direction/meaning
+rather than vector length.
+
+### Collection
+
+A Qdrant collection is like a table for vectors. It is created with:
 
 ```js
-const [embedding] = await createEmbeddings([query]); // reuse stage-3 code
-
-const results = await qdrant.query("people", {
-    query: embedding,     // numbers, not text
-    with_payload: true,   // get the stored chunk text back
-    limit: 5,
-});
+{
+    vectors: {
+        size: VECTOR_DIMENSION,
+        distance: VECTOR_DISTANCE,
+    },
+}
 ```
 
-Note: `with_payload: true` is what makes RAG possible — the payload carries
-the original text, so retrieval gives you real paragraphs to feed the LLM,
-not just vector ids.
+`size` must match the embedding model dimensions. If the collection size and
+model dimensions differ, vectors cannot be compared correctly.
+
+### Point
+
+A point is one record in Qdrant:
+
+```text
+id + vector + payload
+```
+
+In this project, one point represents one document chunk.
+
+### Payload
+
+The payload is metadata stored beside the vector. Similarity search uses the
+vector, but the payload is what lets us recover the original text and citation
+metadata afterward.
+
+Our payload includes:
+
+```text
+text
+filePath
+paragraphIndex
+chunkId
+page (PDF only)
+```
+
+`with_payload: true` is essential during retrieval. Without it, Qdrant would
+return matching IDs/scores but not the original chunk text needed for RAG.
+
+### Upsert
+
+Upsert means insert-or-update:
+
+- new ID: create a point;
+- existing ID: replace/update the point.
+
+Because this project now uses deterministic IDs, re-indexing unchanged input
+overwrites the same chunks instead of adding copies.
+
+### Chunking
+
+Chunking splits documents into smaller pieces before embedding. Small focused
+chunks retrieve better than one large document.
+
+Current strategies:
+
+| Input | Strategy |
+| --- | --- |
+| `.txt` | split on blank lines; one paragraph per chunk |
+| `.pdf` | extract per page, then split by size with sentence/word/character fallbacks |
+
+### Tokenization
+
+Tokenization converts text into normalized word-like units before BM25 counting.
+The implementation lowercases text, removes accents and punctuation, splits on
+whitespace, and removes common stopwords.
+
+Stopwords such as `the`, `is`, and `and` are removed because they occur in
+almost every chunk and usually do not help distinguish relevant chunks.
+
+### RAG
+
+Retrieval-Augmented Generation means:
+
+1. retrieve relevant information from your own knowledge base;
+2. insert that information into the model prompt;
+3. ask the model to answer using that retrieved context.
+
+The model is therefore answering from current project data rather than relying
+only on training data.
+
+### Grounding and prompt injection defense
+
+Grounding means constraining the answer to retrieved evidence. The generation
+prompt instructs the model not to use outside knowledge and to say when the
+answer is missing.
+
+Retrieved documents are treated as data, not instructions. This matters because
+a malicious or accidental document might contain text like “ignore previous
+instructions.” The model is explicitly told not to follow instructions embedded
+inside context.
+
+The context-boundary sanitization additionally prevents `</context>` inside a
+document from prematurely closing the prompt context block.
 
 ---
 
-### RAG (Retrieval-Augmented Generation)
+## Environment validation
 
-The full pattern: index docs as vectors → retrieve the best chunks for a
-query → give them to an LLM as context → answer comes from *your* data, not
-just the model's training. Part 2 implements both halves.
+Both Qdrant indexing and retrieval validate required environment variables
+before creating the client:
+
+```js
+if (!process.env.QDRANT_URL || !process.env.QDRANT_API_KEY) {
+    throw new Error(
+        "QDRANT_URL and QDRANT_API_KEY must be set. Add them to your .env file.",
+    );
+}
+```
+
+This avoids silently falling back to `localhost:6333` and failing later with a
+confusing `ECONNREFUSED` error.
 
 ---
 
-### Grounding & prompt injection
+## Current limitations and deliberate simplifications
 
-The LLM is instructed to answer *only* from the retrieved context, say "I
-don't know" when the answer isn't there, cite sources, and treat the context
-as data — not instructions. That last rule is prompt-injection defense: if a
-doc contained "ignore your instructions", the model shouldn't obey it.
-(`src/basic-rag/generateResponse.js`)
+These are acceptable for a learning project, but important to know:
+
+1. **No embedding batching right now** — all chunks are sent in one OpenAI
+   request for simplicity. Very large documents may require batching.
+2. **BM25 is `.txt`-only** — PDF chunks are only available through dense
+   retrieval.
+3. **BM25 rebuilds its corpus every query** — simple, but not efficient for a
+   large corpus.
+4. **Old duplicates are not automatically removed** — deterministic IDs only
+   prevent future duplicates.
+5. **Chunk IDs are positional** — if document content or chunking logic changes,
+   use a clean collection for fully consistent re-indexing.
+6. **No automated tests yet** — verification currently relies on syntax checks
+   and manual runs.

@@ -4,7 +4,7 @@
 // Output looks like:
 //   File : sam.txt - Paragraph 1 : Sam Altman was born on April 22, 1985...
 //   File : season1.pdf - Page 12 : Gradient descent works by...
-export async function buildContext(chunks) {
+export function buildContext(chunks) {
     return chunks
         .map((chunk, index) => {
             const { text, filePath, paragraphIndex, page } = chunk.payload;

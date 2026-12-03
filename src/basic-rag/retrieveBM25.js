@@ -20,6 +20,7 @@ export async function retrieveBM25(query) {
                     text,
                     filePath,
                     paragraphIndex: index + 1,
+                    chunkId: `${filePath}#${index + 1}`,
                 },
                 tokens: tokenizeText(text),
             });
