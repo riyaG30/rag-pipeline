@@ -1,5 +1,11 @@
 import { QdrantClient } from "@qdrant/js-client-rest";
 import dotenv from "dotenv";
+import {
+  DEMO_COLLECTION_NAME,
+  DEMO_EMBEDDING_MODEL_NAME,
+  DEMO_QUERY,
+  DEMO_RETRIEVAL_LIMIT,
+} from "../config.js";
 
 // Load QDRANT_URL and QDRANT_API_KEY from the .env file into process.env
 dotenv.config();
@@ -11,17 +17,17 @@ const client = new QdrantClient({
 });
 
 // Natural-language query — try "something spicy", "light vegetarian lunch", etc.
-const queryText = "protein rich dishes";
+const queryText = DEMO_QUERY;
 
 // Qdrant embeds the query and finds nearest vectors by cosine distance.
 // Must use the same model as indexing.ts.
-const results = await client.query("items", {
+const results = await client.query(DEMO_COLLECTION_NAME, {
   query: {
     text: queryText,
-    model: "sentence-transformers/all-MiniLM-L6-v2",
+    model: DEMO_EMBEDDING_MODEL_NAME,
   },
   with_payload: true, // also return the stored metadata (name, price, etc.)
-  limit: 5,           // return the top 5 most similar items
+  limit: DEMO_RETRIEVAL_LIMIT, // return the top most similar items
 });
 
 // Ordered by cosine similarity, highest first (closer to 1.0 = more similar)

@@ -1,5 +1,11 @@
 import { QdrantClient } from "@qdrant/js-client-rest";
 import dotenv from "dotenv";
+import {
+  DEMO_COLLECTION_NAME,
+  DEMO_EMBEDDING_MODEL_NAME,
+  DEMO_VECTOR_DIMENSION,
+  DEMO_VECTOR_DISTANCE,
+} from "../config.js";
 
 // Load QDRANT_URL and QDRANT_API_KEY from the .env file into process.env
 dotenv.config();
@@ -12,8 +18,11 @@ const client = new QdrantClient({
 
 // Collection = table of vector + payload. size must match the embedding model.
 // Throws 409 if it already exists — run once for setup.
-await client.createCollection("items", {
-  vectors: { size: 384, distance: "Cosine" },
+await client.createCollection(DEMO_COLLECTION_NAME, {
+  vectors: {
+    size: DEMO_VECTOR_DIMENSION,
+    distance: DEMO_VECTOR_DISTANCE,
+  },
 });
 
 // Raw dataset: [name, description, price, category]
@@ -213,7 +222,7 @@ for (const menuItem of menuItems) {
         // Embed name + description together
         text: `${menuItem[0]} ${menuItem[1]}`,
         // 384-dim model — matches collection size
-        model: "sentence-transformers/all-MiniLM-L6-v2",
+        model: DEMO_EMBEDDING_MODEL_NAME,
     },
     payload: {
       item_name: menuItem[0],
@@ -226,4 +235,4 @@ for (const menuItem of menuItems) {
 }
 
 // Upsert = add the points; if an id already exists, it gets updated instead
-await client.upsert("items", { points });
+await client.upsert(DEMO_COLLECTION_NAME, { points });

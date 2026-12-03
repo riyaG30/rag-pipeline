@@ -1,5 +1,6 @@
 import dotenv from "dotenv";
 import OpenAI from "openai";
+import { GENERATION_MODEL_NAME } from "../config.js";
 
 dotenv.config();
 
@@ -17,7 +18,7 @@ export async function generateResponse(userQuery, context) {
     }
 
     const response = await openai.responses.create({
-        model: "gpt-4.1-mini",
+        model: GENERATION_MODEL_NAME,
         // Grounding rules: answer only from context, cite sources, and treat
         // retrieved text as data (guards against prompt injection in docs)
         instructions: `Answer strictly using the retrieved context below.

@@ -1,6 +1,11 @@
 import { QdrantClient } from "@qdrant/js-client-rest";
 import { randomUUID } from "node:crypto";
 import dotenv from "dotenv";
+import {
+    COLLECTION_NAME,
+    VECTOR_DIMENSION,
+    VECTOR_DISTANCE,
+} from "../config.js";
 
 dotenv.config();
 
@@ -19,12 +24,12 @@ const qdrant = new QdrantClient({
 try {
     const collections = await qdrant.getCollections();
     const collectionExists = collections.collections.some(
-        (collection) => collection.name === "people",
+        (collection) => collection.name === COLLECTION_NAME,
     );
 
     if (!collectionExists) {
-        await qdrant.createCollection("people", {
-            vectors: { size: 1536, distance: "Cosine" },
+        await qdrant.createCollection(COLLECTION_NAME, {
+            vectors: { size: VECTOR_DIMENSION, distance: VECTOR_DISTANCE },
         });
     }
 } catch (error) {
@@ -61,7 +66,7 @@ export async function storeEmbeddings(filePath, chunks, embeddings, pages = []) 
     }));
 
     try {
-        await qdrant.upsert("people", { points });
+        await qdrant.upsert(COLLECTION_NAME, { points });
     } catch (error) {
         throw new Error(
             `Failed to upsert points into Qdrant: ${error.message}`,

@@ -25,6 +25,7 @@ generation (RAG) with [Qdrant](https://qdrant.tech/). It contains two parts:
 
 ```
 src/
+├── config.js               # shared file paths, models, collection names, limits
 ├── qdrant-demo/            # Part 1 — menu search, Qdrant embeds server-side
 │   ├── indexing.ts
 │   └── search.ts
@@ -35,8 +36,11 @@ src/
 │   ├── chunking.js         # stage 2 (.txt chunks)
 │   ├── createEmbeddings.js # stage 3 (shared by indexing + retrieval)
 │   ├── storeEmbeddings.js  # stage 4
-│   ├── query.js            # retrieval entry point
-│   ├── retrieveChunks.js   # stage 6
+│   ├── query.js            # dense retrieval entry point
+│   ├── retrieveChunks.js   # stage 6 — vector search
+│   ├── retrieveBM25.js     # lexical BM25 retrieval for the .txt corpus
+│   ├── tokenizeText.js     # lowercase + punctuation normalization + stopwords
+│   ├── rrf.js              # placeholder for hybrid rank fusion
 │   ├── buildContext.js     # stage 7
 │   └── generateResponse.js # stage 8
 └── docs/                   # knowledge base: sam.txt, srk.txt, ssr.txt,
@@ -150,8 +154,16 @@ node src/basic-rag/index.js
 # Index the PDF instead (set DOC_MODE=pdf in .env)
 node src/basic-rag/index.js
 
-# Ask a question (edit query in query.js)
+# Ask a question with dense vector retrieval
 node src/basic-rag/query.js
+```
+
+`retrieveBM25` is exported as a reusable retrieval function:
+
+```js
+import { retrieveBM25 } from "./retrieveBM25.js";
+
+const results = await retrieveBM25("high school");
 ```
 
 ### What happens when you run query.js
@@ -167,6 +179,130 @@ node src/basic-rag/query.js
 
 4. The LLM gets `context + question` and answers with citations — or says
    "I don't know" if the docs don't contain the answer
+
+### BM25 lexical retrieval (`retrieveBM25.js`)
+
+`retrieveBM25.js` implements keyword-style retrieval locally. It does not use
+OpenAI, embeddings, or Qdrant. Instead of asking "which chunks have a similar
+meaning?", BM25 asks "which chunks contain the important words from the query,
+and how often?"
+
+#### Exact flow implemented in the file
+
+1. **Load the text documents**
+
+   The file paths come from `DOCUMENT_PATHS` in `src/config.js`:
+
+   ```js
+   [
+     "./src/docs/ssr.txt",
+     "./src/docs/srk.txt",
+     "./src/docs/sam.txt",
+   ]
+   ```
+
+2. **Split each document into chunks**
+
+   Every file is read as plain text and passed through `chunkDocument()`.
+   Since the `.txt` files use blank lines between paragraphs, each paragraph
+   becomes one chunk.
+
+   Every chunk is stored as:
+
+   ```js
+   {
+     payload: {
+       text,
+       filePath,
+       paragraphIndex: index + 1,
+     },
+     tokens: tokenizeText(text),
+   }
+   ```
+
+   - `payload` is the data we want returned.
+   - `tokens` is only used for BM25 counting and scoring.
+
+3. **Tokenize the query**
+
+   The query is lowercased, punctuation is removed, accents are normalized,
+   stopwords are removed, and duplicate query terms are removed:
+
+   ```js
+   const queryTerms = [...new Set(tokenizeText(query))];
+   ```
+
+   Example:
+
+   ```text
+   "High school high!" -> ["high", "school"]
+   ```
+
+4. **Calculate `idf` for every query term**
+
+   For each term, the implementation first counts `df`:
+
+   ```text
+   df = number of chunks that contain the term
+   N  = total number of chunks
+   ```
+
+   Then it calculates:
+
+   ```text
+   idf = ln(1 + (N - df + 0.5) / (df + 0.5))
+   ```
+
+   A rare term has a small `df`, so it gets a high `idf`. A common term has a
+   large `df`, so it gets a lower `idf`.
+
+5. **Calculate average chunk length**
+
+   ```js
+   avgdl = totalTokens / chunks.length;
+   ```
+
+   BM25 needs this because long chunks naturally contain more words. Without
+   correction, long chunks could rank higher only because they had more chances
+   to contain a query term.
+
+6. **Score every chunk**
+
+   The implementation loops through every chunk and every query term:
+
+   ```js
+   const tf = tokens.filter((token) => token === term).length;
+   const d = tokens.length;
+   const lengthNorm = 1 - b + b * (d / avgdl);
+   score += (idf * (tf * (k1 + 1))) / (tf + k1 * lengthNorm);
+   ```
+
+   Meaning of the variables exactly as used in the code:
+
+   | Variable | Meaning |
+   | --- | --- |
+   | `tf` | how many times the query term appears in this chunk |
+   | `d` | total number of tokens in this chunk |
+   | `avgdl` | average number of tokens per chunk |
+   | `lengthNorm` | length normalization factor |
+   | `k1` | controls diminishing returns for repeated terms; currently `1.2` |
+   | `b` | controls how strongly length affects the score; currently `0.75` |
+
+7. **Filter, sort, and return the best matches**
+
+   Chunks with `score === 0` did not match any query terms, so they are removed.
+   The remaining chunks are sorted from highest score to lowest score, and the
+   top 7 are returned.
+
+#### Why this is useful
+
+BM25 is especially good when the query contains exact names, rare words,
+abbreviations, or important keywords. Dense vector search is better when the
+query uses different words with the same meaning. That is why BM25 and vector
+search are often combined later in a hybrid retrieval pipeline.
+
+The current BM25 implementation is `.txt`-only because PDF pages use the
+separate size-based chunking path in `index.js`.
 
 ---
 
@@ -324,6 +460,166 @@ const embeddings = await openai.embeddings.create({
     input: arrayOfChunks, // array of strings -> one vector per string
 });
 ```
+
+---
+
+### Tokenization
+
+Before BM25 can count words, text is converted into comparable tokens:
+lowercase → remove accents → replace punctuation with spaces → split on
+whitespace → remove common stopwords. (`src/basic-rag/tokenizeText.js`)
+
+Example:
+
+```text
+"The organic café costs $15!" -> ["organic", "cafe", "costs", "15"]
+```
+
+Stopwords such as `the`, `is`, and `and` are removed because they occur in
+almost every chunk and usually add noise instead of useful ranking signal.
+
+---
+
+### BM25 (Best Match 25)
+
+BM25 is a ranking algorithm for keyword search. Given a query and a list of
+text chunks, it gives every chunk a score. A higher score means the chunk is a
+better keyword match for the query.
+
+BM25 improves simple word counting in three ways:
+
+1. **Term frequency (`tf`)** — a chunk that mentions a query term should score
+   higher than a chunk that does not.
+2. **Inverse document frequency (`idf`)** — rare terms are more important than
+   common terms.
+3. **Length normalization** — long chunks should not win only because they
+   contain more total words.
+
+#### The exact formulas used in our code
+
+For every query term, first calculate `idf`:
+
+```text
+idf = ln(1 + (N - df + 0.5) / (df + 0.5))
+```
+
+Then calculate the chunk-length correction:
+
+```text
+lengthNorm = 1 - b + b * (d / avgdl)
+```
+
+Finally, add that term's contribution to the chunk score:
+
+```text
+termScore = idf * (tf * (k1 + 1)) / (tf + k1 * lengthNorm)
+score += termScore
+```
+
+The full idea is:
+
+```text
+BM25 score = sum of termScore for every unique query term
+```
+
+#### Variable meanings, matching `retrieveBM25.js`
+
+| Code variable | Meaning | Example |
+| --- | --- | --- |
+| `queryTerms` | unique tokens from the query | `["high", "school"]` |
+| `N` | total number of chunks | `120` |
+| `df` | number of chunks containing the term | `"school"` appears in 8 chunks |
+| `idf` | importance weight of the term | rare term -> higher value |
+| `tf` | number of times the term appears in one chunk | `"school"` appears 3 times |
+| `d` | number of tokens in the current chunk | `85` |
+| `avgdl` | average tokens per chunk | `70` |
+| `k1` | term-frequency saturation control | `1.2` |
+| `b` | length-normalization control | `0.75` |
+| `lengthNorm` | penalty/adjustment based on chunk length | larger for long chunks |
+
+#### Understanding `tf`
+
+`tf` means term frequency:
+
+```text
+query term: "school"
+chunk: "he changed school after school for intermediate studies"
+tokens containing "school" = 2
+tf = 2
+```
+
+If `tf` is higher, the score increases. However, BM25 does not let repeated
+words increase the score forever. This is called **term-frequency saturation**
+and is controlled by `k1`.
+
+- Smaller `k1` -> repetition stops helping quickly.
+- Larger `k1` -> repetition keeps helping for longer.
+- `k1 = 1.2` is a common default.
+
+#### Understanding `df` and `idf`
+
+`df` means document frequency. In this project, one "document" is one chunk.
+
+```text
+N = 100 chunks
+"school" appears in 10 chunks -> df = 10
+"sushant" appears in 2 chunks -> df = 2
+```
+
+Because `"sushant"` is rarer, it is more useful for identifying the right
+chunk, so BM25 gives it a higher `idf`.
+
+#### Understanding length normalization
+
+Suppose two chunks both contain `"school"` twice:
+
+```text
+chunk A length = 30 tokens
+chunk B length = 300 tokens
+average length = 100 tokens
+```
+
+Chunk B is much longer than average. It may contain the query term only by
+chance, so BM25 lowers its score relative to the shorter, more focused chunk.
+
+This line does that correction:
+
+```js
+const lengthNorm = 1 - b + b * (d / avgdl);
+```
+
+- If `d` is close to `avgdl`, the correction is close to normal.
+- If `d` is much larger than `avgdl`, `lengthNorm` becomes larger.
+- A larger `lengthNorm` increases the denominator, so the final score becomes smaller.
+- `b = 0.75` means length normalization is strong but not absolute.
+
+#### Why zero-score chunks are removed
+
+If none of the query terms appear in a chunk, then every `tf` is zero and the
+chunk's score is zero. Since it is not a keyword match, the implementation
+filters it out before sorting:
+
+```js
+.filter(({ score }) => score > 0)
+.sort((a, b) => b.score - a.score)
+.slice(0, 7)
+```
+
+So the final result is the top 7 positive-scoring chunks, highest score first.
+
+---
+
+### Dense vs lexical retrieval
+
+| Dense/vector retrieval | BM25/lexical retrieval |
+| --- | --- |
+| Embeds meaning into vectors | Matches normalized tokens exactly |
+| Good for paraphrases and concepts | Good for names, rare words, exact phrases |
+| Needs an embedding model | Needs only token counts |
+| Uses cosine similarity | Uses the BM25 ranking formula |
+
+Hybrid search combines both ranked lists, often with Reciprocal Rank Fusion
+(RRF), to get the benefits of semantic matching and exact keyword matching.
 
 ---
 
